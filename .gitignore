@@ -1,0 +1,12 @@
+*
+!/.gitignore
+!/package.json
+!/package-lock.json
+!/*.js
+!/README.md
+!/RESEARCH.md
+!/skills/
+!/skills/*/
+!/skills/*/SKILL.md
+!/skills/*/agents/
+!/skills/*/agents/openai.yaml
