@@ -1,0 +1,4 @@
+interface:
+  display_name: "Canvas Course Sync"
+  short_description: "Organize PolyU Canvas files and preserve local edits"
+  default_prompt: "Use $canvas-course-sync to refresh my PolyU course materials."

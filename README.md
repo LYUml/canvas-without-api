@@ -1,0 +1,76 @@
+# Canvas Without API
+
+两个面向 PolyU 的 Codex Skills，共用一个 Node.js 客户端。无需自行申请 Personal Access Token。仍使用登录会话访问 Canvas REST /api/v1。普通同步不启动浏览器。
+
+## 快速开始
+
+在仓库根目录使用 Node.js 24+ 和 npm。Windows 首次登录使用已安装的 Edge，其他平台先运行 `npx playwright install chromium`。
+
+```powershell
+npm ci
+npm test
+node cli.js demo
+node cli.js login
+node cli.js sync
+```
+
+login 在独立窗口等待约五分钟，请自行完成学校 SSO 和 MFA。无需提供密码或粘贴 Cookie。已有 Chrome 标签页与这个窗口不共享登录。登录成功后可重复执行 sync，过期后再运行 login。首次实测请将课程数与 Canvas All Courses 对照，抽查一份讲义、一个作业和一条公告，再重复同步核对差异。
+
+| 命令 | 行为 |
+| --- | --- |
+| demo | 隔离的虚构数据，无需联网 |
+| courses | 当前 active 注册课程列表、Files 与 Modules 文件 |
+| schedule | 课程列表及日程 JSON，不下载课件 |
+| sync | 同时刷新课程和日程 |
+| ics | 将上次正式日程快照导出到 canvas.ics，不导入系统 |
+| logout | 删除本机专用会话文件，学校端会话不受影响 |
+
+退出码 0 表示命令完成，1 表示失败，2 表示部分来源有错误。避免同时启动多个同步进程。
+
+## 安装 Skill
+
+在 Windows 仓库根目录运行以下命令，仅为缺失项创建目录联接。若已有同名技能，先核对版本。重新开启 Codex 会话后可通过 `$canvas-course-sync` 和 `$canvas-schedule-sync` 调用。
+
+```powershell
+foreach ($s in Get-ChildItem skills -Directory) {
+  $dest = Join-Path "$HOME/.codex/skills" $s.Name
+  if (!(Test-Path $dest)) {
+    New-Item -ItemType Junction -Path $dest -Target $s.FullName
+  }
+}
+```
+
+## 数据及隐私
+
+Windows 使用 %LOCALAPPDATA%\CanvasWithoutApi，其他系统使用 ~/CanvasWithoutApi。demo 与 data 互相隔离。仅保存目标 Canvas 域的 Cookie。Windows 会话使用当前用户 DPAPI 加密，其他系统依赖本地文件权限。课程资料和日程为普通本地文件，请勿共享整个目录。下载内容及公告均应视为外部输入。
+
+```text
+data/
+  courses.json
+  schedule.json
+  polyu_<code>_<id>/
+    00_info/
+      course.json
+      sync-manifest.json
+      FILE_INDEX.md
+    01_lec/
+    02_tut/
+    03_ass/
+    04_project/
+    05_lab/
+    06_reading/
+    98_midterm/
+    99_final/
+```
+
+沿用[原版 Skill](https://github.com/LYUml/canvas-course-sync) 的课程目录习惯。按需建目录，独立于作业工作区。00_info 下三个文件由程序维护，请将个人笔记另存。使用文件名和模块标题分类，SHA-256 比对内容。不同 ID 的相同内容共用文件，远端换版保留旧副本，远端消失不删除本地资料。缺少版本信息时可能重新取回。文件按个读取到内存，未实现单文件断点续传。未覆盖页面内所有附件、录播字幕、全文语义分类或旧清单自动迁移。
+
+## 日程语义
+
+schedule.json 含 schema、zone、at、events、changes 和 warnings。作业和测验分别保留 due、start、end，截止和关闭时间分开。日期按 Asia/Hong_Kong 输出。公告去除 HTML 后保留正文与来源，flags 和 dateHints 仅为复核线索。未识别到关键词的公告仍保留。changes 只表示相邻两次快照的差异。来源失败时保留对应课程上次记录并标记 stale。课程从列表消失不代表任务取消。
+
+ICS 只导出结构化截止时间和日历活动，关联作业与测验合并，跳过公告和过期缓存。截止事件从截止时刻起占一分钟，全天事件按单日处理。重复手动导入可能产生副本。默认不写入系统日历或提醒事项。本版没有 Dashboard、Bark 或定时任务。
+
+## 验证范围
+
+离线测试涵盖分页、登录失效、HTTP 本地回放、增量下载、文件冲突、去重、日期、公告和导出。真实 Chrome 课程页面已做只读抽查。独立登录后能否读取全部接口与下载文件仍需在学校账户下验证。详见[方案调研](RESEARCH.md)。

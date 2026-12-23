@@ -1,3 +1,4 @@
+import { issue } from "./client.js";
 import { parseFragment } from "parse5";
 import { DateTime } from "luxon";
 import ical from "ical-generator";
@@ -60,10 +61,17 @@ export async function schedule(api, c, previous, warnings) {
           e.posted = local(x.posted_at);
           e.text = body(x.message);
           const s = e.title + " " + e.text;
+          e.dateHints = [
+            ...new Set(
+              s.match(
+                /\b\d{4}-\d\d-\d\d\b|\d{1,2}月\d{1,2}[日号號]?|\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b|\b\d{1,2}(?:st|nd|rd|th)?\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*(?:,?\s+\d{4})?|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2}(?:,?\s+\d{4})?|\bnext (?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day|下[週周][一二三四五六日]|\b\d{1,2}:\d{2}(?:\s*[ap]m)?/gi,
+              ) || [],
+            ),
+          ];
           e.flags = Object.entries({
-            cancel: /cancel|no (?:class|lecture|tutorial)|停课|取消/i,
+            cancel: /cancel|no (?:class|lecture|tutorial)|停[課课]|取消/i,
             change:
-              /postpon|extend|extension|reschedul|moved|change|延期|改期|调课/i,
+              /postpon|extend|extension|reschedul|moved|change|延期|改期|调课|調課/i,
             deadline: /due|deadline|截止/i,
             assessment: /quiz|exam|test|测验|考试/i,
             location: /room|venue|教室/i,
@@ -76,7 +84,7 @@ export async function schedule(api, c, previous, warnings) {
       });
       events.push(...batch);
     } catch (e) {
-      warnings.push([c.id, kind, e.message]);
+      warnings.push([c.id, kind, issue(e)]);
       events.push(
         ...previous
           .filter((x) => x.courseId === c.id && x.kind === kind)

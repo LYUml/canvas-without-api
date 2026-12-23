@@ -15,7 +15,8 @@ test("incremental sync protects personal edits and prior versions", async (t) =>
   const sync = (api) => materials(api, c, root, warnings);
   assert.equal((await sync(demo)).added, 1);
   const dir = path.join(root, "polyu_test_42");
-  const item = () => read(path.join(dir, ".canvas", "files.json")).files[5];
+  const item = () =>
+    read(path.join(dir, "00_info", "sync-manifest.json")).files[5];
   const original = path.join(dir, item().path);
   fs.writeFileSync(original, "my edits");
   assert.equal((await sync({ ...demo, download: assert.fail })).modified, 1);
@@ -34,7 +35,7 @@ test("incremental sync protects personal edits and prior versions", async (t) =>
   assert.deepEqual(warnings, []);
 });
 test("brief outranks module week", () =>
-  assert.equal(classify("Assignment 1", "Week 3"), "01_Assignment_Brief"));
+  assert.equal(classify("Assignment 1", "Week 3"), "03_ass"));
 test("HK dates, announcements, diffs and ICS", async () => {
   const events = await schedule(demo, c, [], []);
   assert.match(events[0].due, /23:59:00.000\+08:00/);
@@ -89,4 +90,99 @@ test("login redirect rejected", async () => {
     }).list("courses"),
     /expired/,
   );
+});
+import { transform } from "./vault.js";
+test("local session round trip", () => {
+  const sample = "synthetic session 測試";
+  const stored = transform(sample);
+  if (process.platform === "win32") assert.notEqual(stored, sample);
+  assert.equal(transform(stored, true), sample);
+});
+test("notice dates remain unconfirmed", async () => {
+  const notice = (await schedule(demo, c, [], [])).at(-1);
+  assert.deepEqual(notice.dateHints, ["next Monday", "5 February"]);
+  assert.equal(notice.due, null);
+});
+test("graded quiz only appears once in ICS", async () => {
+  const events = await schedule(
+    {
+      list: (r) =>
+        r.includes("quizzes")
+          ? [
+              {
+                id: 2,
+                title: "Quiz",
+                assignment_id: 1,
+                due_at: "2027-02-01T15:59:00Z",
+              },
+            ]
+          : demo.list(r),
+    },
+    c,
+    [],
+    [],
+  );
+  assert.equal(exportCalendar(events).match(/BEGIN:VEVENT/g).length, 2);
+});
+test("cross-origin pagination is refused", async () => {
+  const api = client({
+    get: () => ({
+      status: () => 200,
+      ok: () => true,
+      dispose() {},
+      headers: () => ({ link: '<https://example.org/next>; rel="next"' }),
+      text: () => "[]",
+    }),
+  });
+  await assert.rejects(api.list("courses"), /origin/);
+});
+test("identical files retain two source IDs and one physical copy", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "canvas-"));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  await materials(
+    {
+      list: async (r) =>
+        r.endsWith("/files")
+          ? [
+              { id: 1, display_name: "Lecture.pdf" },
+              { id: 2, display_name: "Second.pdf" },
+            ]
+          : [],
+      download: demo.download,
+    },
+    c,
+    root,
+    [],
+  );
+  const files = read(
+    path.join(root, "polyu_test_42", "00_info", "sync-manifest.json"),
+  ).files;
+  assert.equal(files[1].path, files[2].path);
+  assert.notEqual(files[1].url, files[2].url);
+});
+test("real request transport handles Canvas JSON and binary downloads on loopback", async (t) => {
+  const { createServer } = await import("node:http");
+  const { request } = await import("playwright");
+  const server = createServer((req, res) => {
+    if (req.url.includes("/download?")) {
+      res.setHeader("Content-Type", "application/octet-stream");
+      res.end(Buffer.from([0, 1, 255]));
+    } else {
+      res.setHeader("Content-Type", "application/json");
+      res.end('while(1);[{"id":42}]');
+    }
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const ctx = await request.newContext();
+  t.after(() => ctx.dispose());
+  const api = client({
+    get: (url, options) =>
+      ctx.get(
+        url.replace(origin, "http://127.0.0.1:" + server.address().port),
+        options,
+      ),
+  });
+  assert.deepEqual(await api.list("courses"), [{ id: 42 }]);
+  assert.deepEqual(await api.download(42, 5), Buffer.from([0, 1, 255]));
 });

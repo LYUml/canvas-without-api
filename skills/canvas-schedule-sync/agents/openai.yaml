@@ -1,0 +1,4 @@
+interface:
+  display_name: "Canvas Schedule Sync"
+  short_description: "Review Canvas deadlines, schedule changes and notices"
+  default_prompt: "Use $canvas-schedule-sync to refresh my PolyU deadlines and announcements."

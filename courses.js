@@ -1,3 +1,4 @@
+import { issue } from "./client.js";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -11,25 +12,36 @@ const safe = (s) =>
     .slice(-100)
     .replace(/[ .]+$/, "") || "file";
 const groups = [
-  ["01_Assignment_Brief", /assignment|coursework|project brief|作业/i],
-  ["00_Course_Info", /syllabus|outline|schedule|assessment plan/i],
-  ["05_Revision", /past paper|revision|mock exam/i],
-  ["03_Tutorials", /tutorial|exercise|tutorials|习题/i],
-  ["04_Labs", /\blab|experiment|实验/i],
-  ["02_Lectures", /lecture|week|slides|课件/i],
-  ["06_References", /.*/],
+  ["04_project", /project|mini.?design/i],
+  ["03_ass", /assignment|coursework|homework|作业/i],
+  ["98_midterm", /mid.?term/i],
+  ["00_info", /syllabus|outline|schedule|assessment plan/i],
+  ["99_final", /past paper|revision|mock exam/i],
+  ["02_tut", /tutorial|exercise|tutorials|习题/i],
+  ["05_lab", /\blab|experiment|实验/i],
+  ["01_lec", /lecture|week|slides|课件/i],
+  ["06_reading", /.*/],
 ];
 export function classify(name, module) {
   return (groups.slice(0, -1).find(([, re]) => re.test(name)) ||
     groups.find(([, re]) => re.test(module)) ||
     groups.at(-1))[0];
 }
-export async function materials(api, course, root, warnings) {
+export function courseFolder(course, root) {
   const dir = path.join(
     root,
     "polyu_" + safe(course.code).toLowerCase() + "_" + course.id,
   );
-  const index = path.join(dir, ".canvas", "files.json");
+  fs.mkdirSync(path.join(dir, "00_info"), { recursive: true });
+  save(path.join(dir, "00_info", "course.json"), {
+    ...course,
+    url: origin + "/courses/" + course.id,
+  });
+  return dir;
+}
+export async function materials(api, course, root, warnings) {
+  const dir = courseFolder(course, root);
+  const index = path.join(dir, "00_info", "sync-manifest.json");
   const prior = read(index, { files: {} });
   const route = "courses/" + course.id + "/";
   const modules = [];
@@ -38,7 +50,7 @@ export async function materials(api, course, root, warnings) {
     try {
       return await api.list(route + endpoint);
     } catch (e) {
-      warnings.push([course.id, endpoint, e.message]);
+      warnings.push([course.id, endpoint, issue(e)]);
       return null;
     }
   }
@@ -73,9 +85,12 @@ export async function materials(api, course, root, warnings) {
         byId.set(key, f);
       }
   }
-  for (const [group] of groups)
-    fs.mkdirSync(path.join(dir, group), { recursive: true });
-  const state = { course, modules, files: prior.files };
+  const state = {
+    course,
+    modules: sections ? modules : prior.modules,
+    checkedAt: new Date().toISOString(),
+    files: prior.files,
+  };
   const stats = { added: 0, updated: 0, unchanged: 0, modified: 0 };
   for (const [id, item] of Object.entries(state.files))
     if (!byId.has(id) && files) item.missing = true;
@@ -106,9 +121,23 @@ export async function materials(api, course, root, warnings) {
         continue;
       }
       const data = await api.download(course.id, id);
+      if (!data.length) throw Error("Empty download");
       if (f.size != null && data.length !== f.size)
         throw Error("Size mismatch");
       const digest = hash(data);
+      metadata.bytes = data.length;
+      metadata.retrievedAt = new Date().toISOString();
+      const dup = Object.values(state.files).find(
+        (x) =>
+          x.hash === digest &&
+          fs.existsSync(path.join(dir, x.path)) &&
+          hash(fs.readFileSync(path.join(dir, x.path))) === digest,
+      );
+      if (dup) {
+        state.files[id] = { ...metadata, path: dup.path, hash: digest };
+        stats[!old ? "added" : old.hash === digest ? "unchanged" : "updated"]++;
+        continue;
+      }
       let target = path.join(
         classify(name, f.module || ""),
         id + "-" + digest.slice(0, 10) + "-" + safe(name),
@@ -123,14 +152,36 @@ export async function materials(api, course, root, warnings) {
           id + "-" + digest.slice(0, 10) + "-" + ++n + "-" + safe(name),
         );
       }
+      fs.mkdirSync(path.dirname(path.join(dir, target)), { recursive: true });
       if (!fs.existsSync(path.join(dir, target)))
         fs.writeFileSync(path.join(dir, target), data, { flag: "wx" });
       state.files[id] = { ...metadata, path: target, hash: digest };
       stats[!old ? "added" : old.hash === digest ? "unchanged" : "updated"]++;
     } catch (e) {
-      warnings.push([course.id, id, e.message]);
+      warnings.push([course.id, id, issue(e)]);
     }
   }
+  state.warnings = warnings.filter(([id]) => id === course.id);
   save(index, state);
+  const lines = ["# " + course.code, "", "Canvas · " + state.checkedAt, ""];
+  for (const item of Object.values(state.files).sort((a, b) =>
+    a.path.localeCompare(b.path),
+  )) {
+    const link = item.path.split(path.sep).map(encodeURIComponent).join("/");
+    lines.push(
+      "- [" +
+        safe(item.name).replace(/[\[\]]/g, "") +
+        "](../" +
+        link +
+        ") · [Canvas](" +
+        item.url +
+        ")" +
+        (item.missing ? " · missing from listing" : ""),
+    );
+  }
+  fs.writeFileSync(
+    path.join(dir, "00_info", "FILE_INDEX.md"),
+    lines.join("\n") + "\n",
+  );
   return stats;
 }

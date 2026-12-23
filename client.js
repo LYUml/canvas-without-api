@@ -2,6 +2,16 @@ import { chromium, request } from "playwright";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import { transform } from "./vault.js";
+export function issue(e) {
+  return e.message
+    .split("\n")[0]
+    .replace(/https?:\/\/\S+/g, "[URL]")
+    .slice(0, 180);
+}
+function parseCanvas(text) {
+  return JSON.parse(text.replace(/^while\(1\);/, ""));
+}
 export const origin = "https://canvas.polyu.edu.hk";
 export const home = path.join(
   process.env.LOCALAPPDATA || os.homedir(),
@@ -19,12 +29,14 @@ export function save(file, data) {
 }
 export async function remember(ctx) {
   const { cookies } = await ctx.storageState();
-  save(session, {
+  const state = {
     cookies: cookies.filter(
       (c) => c.domain.replace(/^\./, "") === new URL(origin).hostname,
     ),
     origins: [],
-  });
+  };
+  if (!state.cookies.length) throw Error("No Canvas session cookies");
+  save(session, { state: transform(JSON.stringify(state)) });
 }
 export async function login() {
   const browser = await chromium.launch({
@@ -42,7 +54,10 @@ export async function login() {
       const r = await ctx.request.get(origin + "/api/v1/users/self/profile", {
         maxRedirects: 0,
       });
-      const user = await r.json().catch(() => null);
+      const user = await r
+        .text()
+        .then(parseCanvas)
+        .catch(() => null);
       await r.dispose();
       if (r.ok() && user?.id) {
         await remember(ctx);
@@ -57,7 +72,11 @@ export async function login() {
 }
 export async function connect() {
   if (!fs.existsSync(session)) throw Error("Run node cli.js login first");
-  return request.newContext({ storageState: session, timeout: 60000 });
+  const { state } = JSON.parse(fs.readFileSync(session, "utf8"));
+  return request.newContext({
+    storageState: JSON.parse(transform(state, true)),
+    timeout: 60000,
+  });
 }
 export function client(ctx) {
   async function get(url, file = false) {
@@ -95,7 +114,7 @@ export function client(ctx) {
       seen.add(url);
       const r = await get(url);
       try {
-        const data = JSON.parse((await r.text()).replace(/^while\(1\);/, ""));
+        const data = parseCanvas(await r.text());
         if (!Array.isArray(data)) throw Error("Expected list");
         rows.push(...data);
         url = r.headers().link?.match(/<([^>]+)>;\s*rel="?next\b/)?.[1];
