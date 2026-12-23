@@ -1,0 +1,28 @@
+{
+  "name": "canvas-without-api",
+  "version": "0.1.0",
+  "description": "",
+  "scripts": {
+    "test": "node --test",
+    "canvas": "node cli.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LYUml/canvas-without-api.git"
+  },
+  "keywords": [],
+  "author": "",
+  "type": "module",
+  "bugs": {
+    "url": "https://github.com/LYUml/canvas-without-api/issues"
+  },
+  "homepage": "https://github.com/LYUml/canvas-without-api#readme",
+  "dependencies": {
+    "ical-generator": "^11.1.5",
+    "luxon": "^3.7.2",
+    "parse5": "^8.1.1",
+    "playwright": "^1.66.1",
+    "prettier": "^3.10.3"
+  },
+  "private": true
+}
