@@ -41,7 +41,12 @@ export async function discover(api, course, pages, byId, optional, warnings) {
       add(id, "Announcement " + n.title);
     for (const f of n.attachments || []) add(f.id, "Announcement " + n.title);
   }
-  for (const slug of new Set(pages)) {
+  const slugs = new Set(pages);
+  if (((await optional("tabs")) || []).some((t) => t.id === "pages")) {
+    for (const p of (await optional("pages")) || [])
+      if (p.url) slugs.add(p.url);
+  }
+  for (const slug of slugs) {
     try {
       const p = await api.detail(route + "pages/" + encodeURIComponent(slug));
       for (const id of linkedFiles(p.body, course.id))

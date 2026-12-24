@@ -48,7 +48,11 @@ export async function schedule(api, c, previous, warnings) {
         };
         if (kind === "assignment") {
           e.submission = x.submission?.workflow_state || null;
-          if (x.quiz_id) e.quizId = x.quiz_id;
+          if (x.quiz_id) {
+            e.quizId = x.quiz_id;
+            e.allowedAttempts = x.allowed_attempts;
+            e.locked = x.locked_for_user;
+          }
           if (x.description) e.description = body(x.description);
         }
         if (kind === "quiz") {
@@ -94,6 +98,31 @@ export async function schedule(api, c, previous, warnings) {
           .map((x) => ({ ...x, stale: true })),
       );
     }
+  }
+  for (const a of events.filter(
+    (x) => x.kind === "assignment" && x.quizId && !x.stale,
+  )) {
+    const id = c.id + ":quiz:" + a.quizId;
+    const existing = events.find((x) => x.id === id);
+    if (existing && !existing.stale) continue;
+    const entry = {
+      id,
+      course: c.code,
+      courseId: c.id,
+      kind: "quiz",
+      title: a.title,
+      url: a.url,
+      start: a.start,
+      end: a.end,
+      due: a.due,
+      assignment: Number(a.id.split(":").pop()),
+      source: "assignment",
+      allowedAttempts: a.allowedAttempts,
+      locked: a.locked,
+      minutes: null,
+    };
+    if (existing) events.splice(events.indexOf(existing), 1, entry);
+    else events.push(entry);
   }
   for (const q of events.filter((x) => x.kind === "quiz" && x.assignment)) {
     const a = events.find((x) => x.id === c.id + ":assignment:" + q.assignment);

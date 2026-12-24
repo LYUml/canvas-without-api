@@ -74,3 +74,28 @@ ICS 只导出结构化截止时间和日历活动，关联作业与测验合并�
 ## 验证范围
 
 离线测试涵盖分页、登录失效、HTTP 本地回放、增量下载、文件冲突、去重、日期、公告和导出。已在 PolyU 账户上验证独立会话、课件下载和日程读取。学校可能禁用 Files 列表（403）或独立 Quiz 列表（404）。这类情况会记录在 material-warnings.json 或 schedule.json 中，返回部分完成，仍尝试模块、公告和作业等可见来源。缺少独立 Quiz 时，作业中的 quizId 仅能标识关联，无法推断时长或完整开放范围。运行 `node verify.js` 可离线核对模块文件 ID、清单路径、SHA-256 及 PDF 文件头，不验证服务器未列出的资料。详见[方案调研](RESEARCH.md)。
+
+## 课堂录播与字幕
+
+课程同步使用请求客户端。录播命令另用无头 Chrome 打开学校发布的 Zoom 和 Panopto 播放器，不用逐页操作桌面。先登录 Canvas 并运行一次 sync。下面的课程参数可以省略，支持按 ID 或课程代码前缀筛选。
+
+```powershell
+node cli.js recordings
+node cli.js recordings COURSE_CODE panopto
+node cli.js recordings COURSE_CODE zoom
+node cli.js zoom-login
+node search.js
+node search.js "assignment" COURSE_CODE
+node zoom-auth.js logout
+```
+
+zoom-login 会打开 Chrome 供你完成 PolyU Zoom SSO，成功后继续扫描 Zoom。Zoom 会话和 Canvas 会话分别保存及清除。Windows 使用当前账户 DPAPI，其他系统仅依赖文件权限。学校 MFA 或录播权限仍然适用。Zoom 目录使用课程云录制列表的默认日期范围和可见翻页控件。每行优先用第一个播放项，另检查课件页面内的分享链接。多段独立视频、不同界面语言或平台权限可能导致遗漏。云录制列表和页面链接可能指向同一堂课，条目数不可直接当作课次数。
+
+字幕保存在课程的 05_recording/Transcripts 下，已有 97_recording 时可沿用。INDEX.txt 提供索引，manifest.json 记录来源、首尾时间、哈希和状态。每份字幕有一份逐段 JSON 和可读 TXT，保留播放器原有文字，自动识别内容可能有误。搜索默认显示前 20 条匹配及上下文。字幕是个人学习资料，请勿公开分享。
+
+- saved 表示读到了字幕且通过基本顺序和末尾间隔检查。无法据此确认每句话都被转写。
+- partial 表示尾部空缺超过三分钟、时长未知、分段异常或未翻到底。重跑时会复查，保留旧文件。
+- authentication_required、passcode_required 和 player_unavailable 分别表示需要登录、缺少课程提供的访问码或播放器不可用。no_captions 表示字幕面板未返回可用内容。
+- 仅保存平台已有字幕。不下载整场录音，也不将课堂音视频发给第三方转写。Zoom 列表、登录跳转已实测，登录后的字幕解析只通过浏览器模拟页面验证。Panopto 已通过实际课程验证。
+
+独立 Quiz 列表不可用时，会从作业中的 quiz_id 生成带有 source=assignment 的关联测验记录，不推断时长。统计截止日期时跳过有 linked 的重复测验。课件扫描会检查可见 Pages 列表和模块中列出的页面。

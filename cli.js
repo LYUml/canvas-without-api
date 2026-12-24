@@ -14,6 +14,16 @@ import { schedule, snapshot, exportCalendar } from "./schedule.js";
 import { demo } from "./demo.js";
 async function run() {
   const cmd = process.argv[2];
+  if (cmd === "recordings") {
+    const { runRecordings } = await import("./recordings.js");
+    return runRecordings(process.argv[3], process.argv[4]);
+  }
+  if (cmd === "zoom-login") {
+    const { zoomLogin } = await import("./zoom-auth.js");
+    await zoomLogin();
+    const { runRecordings } = await import("./recordings.js");
+    return runRecordings(process.argv[3], "zoom");
+  }
   if (cmd === "login") return login(process.argv[3]);
   if (cmd === "logout") return fs.rmSync(session, { force: true });
   const root = path.resolve(home, cmd === "demo" ? "demo" : "data");
@@ -26,7 +36,7 @@ async function run() {
   }
   if (!["demo", "sync", "courses", "schedule"].includes(cmd))
     throw Error(
-      "Usage: node cli.js login|sync|courses|schedule|ics|logout|demo",
+      "Usage: node cli.js login|zoom-login|recordings|sync|courses|schedule|ics|logout|demo",
     );
   const ctx = cmd === "demo" ? null : await connect();
   try {

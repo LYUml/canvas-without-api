@@ -203,6 +203,7 @@ test("module-only course refreshes metadata without re-downloading", async (t) =
   const api = {
     ...demo,
     async list(route) {
+      if (route.endsWith("/tabs")) return [];
       if (route.endsWith("/files")) throw Error("Canvas response 403");
       return demo.list(route);
     },
@@ -212,3 +213,91 @@ test("module-only course refreshes metadata without re-downloading", async (t) =
   assert.equal((await materials(api, c, root, warnings)).downloaded, 0);
   assert.equal(warnings.length, 2);
 });
+import { archive, parseRows, digest } from "./captions.js";
+import { sources } from "./recordings.js";
+test("quiz list unavailable uses assignment timing without guessing duration", async () => {
+  const warnings = [];
+  const events = await schedule(
+    {
+      list: (r) => {
+        if (r.includes("quizzes")) throw Error("404");
+        if (r.includes("assignments"))
+          return [
+            {
+              id: 15,
+              name: "Test",
+              quiz_id: 9,
+              due_at: "2026-10-01T01:00:00Z",
+            },
+          ];
+        return [];
+      },
+    },
+    c,
+    [],
+    warnings,
+  );
+  assert.equal(events[1].source, "assignment");
+  assert.equal(events[1].minutes, null);
+  assert.equal(events[1].linked, events[0].id);
+  assert.equal(exportCalendar(events).match(/BEGIN:VEVENT/g).length, 1);
+  assert.equal(warnings.length, 1);
+});
+test("caption storage verifies hashes and marks long tail gaps", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "recordings-"));
+  t.after(() => fs.rmSync(dir, { recursive: true }));
+  const store = archive(dir),
+    id = digest("test");
+  const rows = parseRows(["Hello\n0:01", "Hello\n0:01", "second\n1:03:09"]);
+  assert.equal(rows.length, 2);
+  assert.equal(parseRows(["0:01\nHello"], true)[0].text, "Hello");
+  store.record({ id, duration: "1:08:00" }, rows);
+  assert.equal(store.data[id].status, "partial");
+  store.record({ id, duration: "1:03:12" }, rows);
+  assert.ok(store.valid(id));
+  fs.appendFileSync(path.join(dir, store.data[id].file), "notes");
+  assert.ok(!store.valid(id));
+});
+test("only Zoom playback and same-course embeds are eligible", () => {
+  const found = sources(
+    '<a href="https://polyu.zoom.us/rec/share/test">Recording</a><a href="https://zoom.us.example.org/rec/share/test">bad</a><iframe src="/courses/9/external_tools/retrieve?resource_link_lookup_uuid=1"></iframe>',
+    c,
+  );
+  assert.equal(found.length, 1);
+});
+import { zoomViewer } from "./zoom.js";
+import { chromium } from "playwright";
+import { search } from "./search.js";
+test("browser fixture exports visible Zoom captions, searches context and skips unchanged files", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "captions-"));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  const dir = path.join(root, "polyu_test_42", "05_recording", "Transcripts");
+  const store = archive(dir);
+  const browser = await chromium
+    .launch({ channel: "chrome" })
+    .catch(() => null);
+  if (!browser) return t.skip("Chrome unavailable");
+  t.after(() => browser.close());
+  const q = await browser.newPage();
+  await q.setContent(
+    '<div class="transcript-list"><div class="transcript-item">00:00:04<br>First line</div><div class="transcript-item">00:01:04<br>Assignment brief</div></div>',
+  );
+  const id = digest("fixture");
+  await zoomViewer(
+    q,
+    { id, platform: "Zoom", course: "TEST", title: "Lecture" },
+    store,
+  );
+  assert.equal(store.data[id].count, 2);
+  assert.equal(store.data[id].status, "partial");
+  assert.equal(search(root, "assignment").hits[0].time, "00:01:04");
+  const previous = store.data[id].file;
+  await zoomViewer(
+    q,
+    { id, platform: "Zoom", course: "TEST", title: "Lecture" },
+    store,
+  );
+  assert.equal(store.data[id].file, previous);
+});
+test("empty Canvas page has no recording links", () =>
+  assert.deepEqual(sources(null, c), []));
