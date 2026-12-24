@@ -14,7 +14,7 @@ import { schedule, snapshot, exportCalendar } from "./schedule.js";
 import { demo } from "./demo.js";
 async function run() {
   const cmd = process.argv[2];
-  if (cmd === "login") return login();
+  if (cmd === "login") return login(process.argv[3]);
   if (cmd === "logout") return fs.rmSync(session, { force: true });
   const root = path.resolve(home, cmd === "demo" ? "demo" : "data");
   const file = path.join(root, "schedule.json");
@@ -49,11 +49,15 @@ async function run() {
     if (ctx) await remember(ctx);
     const warnings = [];
     const previous = read(file, { events: [] }).events;
-    const events = [];
+    const events = [],
+      materialWarnings = [];
     save(path.join(root, "courses.json"), courses);
     for (const course of courses) {
       if (cmd !== "schedule")
-        console.log(course.code, await materials(api, course, root, warnings));
+        console.log(
+          course.code,
+          await materials(api, course, root, materialWarnings),
+        );
       if (cmd !== "courses")
         events.push(...(await schedule(api, course, previous, warnings)));
     }
@@ -68,6 +72,11 @@ async function run() {
         "changes",
       );
     }
+    if (materialWarnings.length)
+      save(path.join(root, "material-warnings.json"), materialWarnings);
+    else if (cmd !== "schedule")
+      save(path.join(root, "material-warnings.json"), []);
+    warnings.push(...materialWarnings);
     if (warnings.length) {
       console.error(warnings);
       process.exitCode = 2;

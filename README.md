@@ -4,7 +4,7 @@
 
 ## 快速开始
 
-在仓库根目录使用 Node.js 24+ 和 npm。Windows 首次登录使用已安装的 Edge，其他平台先运行 `npx playwright install chromium`。
+在仓库根目录使用 Node.js 24+ 和 npm。登录默认使用已安装的 Google Chrome。可用 `node cli.js login msedge` 选择 Edge，或在 `npx playwright install chromium` 后使用 `node cli.js login chromium`。
 
 ```powershell
 npm ci
@@ -19,7 +19,7 @@ login 在独立窗口等待约五分钟，请自行完成学校 SSO 和 MFA。�
 | 命令 | 行为 |
 | --- | --- |
 | demo | 隔离的虚构数据，无需联网 |
-| courses | 当前 active 注册课程列表、Files 与 Modules 文件 |
+| courses | 当前 active 注册课程、Files、Modules 及页面、公告、作业里的 Canvas 文件链接 |
 | schedule | 课程列表及日程 JSON，不下载课件 |
 | sync | 同时刷新课程和日程 |
 | ics | 将上次正式日程快照导出到 canvas.ics，不导入系统 |
@@ -63,7 +63,7 @@ data/
     99_final/
 ```
 
-沿用[原版 Skill](https://github.com/LYUml/canvas-course-sync) 的课程目录习惯。按需建目录，独立于作业工作区。00_info 下三个文件由程序维护，请将个人笔记另存。使用文件名和模块标题分类，SHA-256 比对内容。不同 ID 的相同内容共用文件，远端换版保留旧副本，远端消失不删除本地资料。缺少版本信息时可能重新取回。文件按个读取到内存，未实现单文件断点续传。未覆盖页面内所有附件、录播字幕、全文语义分类或旧清单自动迁移。
+沿用[原版 Skill](https://github.com/LYUml/canvas-course-sync) 的课程目录习惯。按需建目录，独立于作业工作区。00_info 下三个文件由程序维护，请将个人笔记另存。使用文件名和模块标题分类，SHA-256 比对内容。不同 ID 的相同内容共用文件，远端换版保留旧副本，远端消失不删除本地资料。缺少版本信息时可能重新取回。最多并发处理四份资料，本地 SHA-256 校验分块进行。下载时每份文件仍完整读入内存，未实现单文件断点续传。未覆盖页面内所有附件、录播字幕、全文语义分类或旧清单自动迁移。
 
 ## 日程语义
 
@@ -73,4 +73,4 @@ ICS 只导出结构化截止时间和日历活动，关联作业与测验合并�
 
 ## 验证范围
 
-离线测试涵盖分页、登录失效、HTTP 本地回放、增量下载、文件冲突、去重、日期、公告和导出。真实 Chrome 课程页面已做只读抽查。独立登录后能否读取全部接口与下载文件仍需在学校账户下验证。详见[方案调研](RESEARCH.md)。
+离线测试涵盖分页、登录失效、HTTP 本地回放、增量下载、文件冲突、去重、日期、公告和导出。已在 PolyU 账户上验证独立会话、课件下载和日程读取。学校可能禁用 Files 列表（403）或独立 Quiz 列表（404）。这类情况会记录在 material-warnings.json 或 schedule.json 中，返回部分完成，仍尝试模块、公告和作业等可见来源。缺少独立 Quiz 时，作业中的 quizId 仅能标识关联，无法推断时长或完整开放范围。运行 `node verify.js` 可离线核对模块文件 ID、清单路径、SHA-256 及 PDF 文件头，不验证服务器未列出的资料。详见[方案调研](RESEARCH.md)。

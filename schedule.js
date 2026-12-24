@@ -46,8 +46,11 @@ export async function schedule(api, c, previous, warnings) {
           start: local(x.start_at || x.unlock_at),
           end: local(x.end_at || x.lock_at),
         };
-        if (kind === "assignment")
+        if (kind === "assignment") {
           e.submission = x.submission?.workflow_state || null;
+          if (x.quiz_id) e.quizId = x.quiz_id;
+          if (x.description) e.description = body(x.description);
+        }
         if (kind === "quiz") {
           e.assignment = x.assignment_id;
           e.minutes = x.time_limit;

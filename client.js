@@ -38,10 +38,12 @@ export async function remember(ctx) {
   if (!state.cookies.length) throw Error("No Canvas session cookies");
   save(session, { state: transform(JSON.stringify(state)) });
 }
-export async function login() {
+export async function login(channel = "chrome") {
+  if (channel && !["chrome", "msedge", "chromium"].includes(channel))
+    throw Error("Use chrome, msedge or chromium");
   const browser = await chromium.launch({
     headless: false,
-    channel: process.platform === "win32" ? "msedge" : undefined,
+    channel,
   });
   try {
     const page = await browser.newPage();
@@ -126,6 +128,14 @@ export function client(ctx) {
   }
   return {
     list,
+    async detail(route) {
+      const r = await get(origin + "/api/v1/" + route);
+      try {
+        return parseCanvas(await r.text());
+      } finally {
+        await r.dispose();
+      }
+    },
     async download(course, id) {
       const r = await get(
         origin +

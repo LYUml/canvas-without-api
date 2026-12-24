@@ -186,3 +186,29 @@ test("real request transport handles Canvas JSON and binary downloads on loopbac
   assert.deepEqual(await api.list("courses"), [{ id: 42 }]);
   assert.deepEqual(await api.download(42, 5), Buffer.from([0, 1, 255]));
 });
+import { linkedFiles } from "./links.js";
+test("attachment discovery ignores images, signed query strings and other courses", () => {
+  assert.deepEqual(
+    linkedFiles(
+      '<a href="/courses/42/files/71/download?token=a">one</a><a href="/api/v1/courses/42/files/71">two</a><img src="/files/77"><a href="https://example.org/files/12">external</a><a href="/courses/7/files/8">other</a>',
+      42,
+    ),
+    ["71"],
+  );
+});
+test("module-only course refreshes metadata without re-downloading", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "canvas-"));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  const warnings = [];
+  const api = {
+    ...demo,
+    async list(route) {
+      if (route.endsWith("/files")) throw Error("Canvas response 403");
+      return demo.list(route);
+    },
+    detail: () => ({ id: 5, display_name: "Lecture.pdf", modified_at: "v1" }),
+  };
+  assert.equal((await materials(api, c, root, warnings)).downloaded, 1);
+  assert.equal((await materials(api, c, root, warnings)).downloaded, 0);
+  assert.equal(warnings.length, 2);
+});
