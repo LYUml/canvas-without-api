@@ -1,18 +1,20 @@
+import { cached } from "./scope.js";
 import { catalog } from "./catalog.js";
 import path from "node:path";
 import fs from "node:fs";
 import { home } from "./client.js";
 import { read } from "./courses.js";
 import { digest } from "./captions.js";
-export function search(root, term, course = "") {
+export function search(root, term, course) {
   const hits = [],
     coverage = [];
-  for (const name of fs.readdirSync(root)) {
-    if (
-      !name.startsWith("polyu_") ||
-      !name.toLowerCase().includes(course.toLowerCase())
-    )
-      continue;
+  for (const c of cached(root, course)) {
+    const names = fs
+      .readdirSync(root)
+      .filter((n) => n.startsWith("polyu_") && n.endsWith("_" + c.id));
+    if (names.length > 1) throw Error("Ambiguous folder for " + c.code);
+    if (!names.length) continue;
+    const [name] = names;
     const rec =
       ["05_recording", "97_recording"].find((x) =>
         fs.existsSync(path.join(root, name, x, "Transcripts")),

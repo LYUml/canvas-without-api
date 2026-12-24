@@ -1,3 +1,4 @@
+import { subject, select, cached, inScope } from "./scope.js";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -14,6 +15,22 @@ import { schedule, snapshot, exportCalendar } from "./schedule.js";
 import { demo } from "./demo.js";
 async function run() {
   const cmd = process.argv[2];
+  const root = path.resolve(home, cmd === "demo" ? "demo" : "data");
+  const selector = process.argv[3];
+  if (process.argv.length > (cmd === "recordings" ? 5 : 4))
+    throw Error("Too many arguments");
+  if (cmd === "list") {
+    const rows = read(path.join(root, "courses.json"), []);
+    if (!rows.length) throw Error("No course cache yet");
+    console.table(
+      rows.map((c) => ({
+        id: c.id,
+        code: c.code,
+        subject: subject(c) ?? "excluded",
+      })),
+    );
+    return;
+  }
   if (cmd === "panopto-login") {
     const { runRecordings } = await import("./recordings.js");
     return runRecordings(process.argv[3], "panopto", true);
@@ -24,82 +41,112 @@ async function run() {
   }
   if (cmd === "zoom-login") {
     const { zoomLogin } = await import("./zoom-auth.js");
+    cached(root, selector);
     await zoomLogin();
     const { runRecordings } = await import("./recordings.js");
     return runRecordings(process.argv[3], "zoom");
   }
   if (cmd === "login") return login(process.argv[3]);
   if (cmd === "logout") return fs.rmSync(session, { force: true });
-  const root = path.resolve(home, cmd === "demo" ? "demo" : "data");
   const file = path.join(root, "schedule.json");
   if (cmd === "ics") {
-    const target = path.join(root, "canvas.ics");
-    fs.writeFileSync(target, exportCalendar(read(file).events));
+    const scope = cached(root, selector);
+    const target = path.join(
+      root,
+      selector === undefined ? "canvas.ics" : "canvas-" + scope[0].id + ".ics",
+    );
+    const allowed = inScope(scope);
+    fs.writeFileSync(
+      target,
+      exportCalendar(read(file).events.filter((e) => allowed(e.courseId))),
+    );
     console.log(target);
     return;
   }
-  if (!["demo", "sync", "courses", "schedule"].includes(cmd))
+  if (!["demo", "full", "sync", "courses", "schedule"].includes(cmd))
     throw Error(
-      "Usage: node cli.js login|zoom-login|recordings|sync|courses|schedule|ics|logout|demo",
+      "Usage: node cli.js full|list|login|zoom-login|recordings|sync|courses|schedule|ics|logout|demo",
     );
   const ctx = cmd === "demo" ? null : await connect();
   try {
     const api = ctx ? client(ctx) : demo;
-    const courses = (
-      await api.list(
-        "courses?enrollment_state=active&include[]=term&include[]=teachers",
-      )
-    )
-      .filter((c) => c.name && /^\d+$/.test(c.id))
-      .map((c) => ({
-        id: c.id,
-        code: c.course_code || String(c.id),
-        name: c.name,
-        term: c.term?.name,
-        teachers: c.teachers?.map((t) => t.display_name),
-      }));
-    if (!courses.length)
-      throw Error("No active courses, previous snapshot retained");
-    if (ctx) await remember(ctx);
-    const warnings = [];
-    const previous = read(file, { events: [] }).events;
-    const events = [],
-      materialWarnings = [];
-    save(path.join(root, "courses.json"), courses);
-    for (const course of courses) {
-      if (cmd !== "schedule")
-        console.log(
-          course.code,
-          await materials(api, course, root, materialWarnings),
-        );
-      if (cmd !== "courses")
-        events.push(...(await schedule(api, course, previous, warnings)));
-    }
-    if (cmd !== "courses") {
-      const data = snapshot(events, previous);
-      save(file, { ...data, warnings });
-      console.log(
-        file,
-        events.length,
-        "events,",
-        data.changes.length,
-        "changes",
-      );
-    }
-    if (materialWarnings.length)
-      save(path.join(root, "material-warnings.json"), materialWarnings);
-    else if (cmd !== "schedule")
-      save(path.join(root, "material-warnings.json"), []);
-    warnings.push(...materialWarnings);
-    if (warnings.length) {
-      console.error(warnings);
-      process.exitCode = 2;
-    }
+    await refresh(api, root, cmd, selector, ctx);
   } finally {
     await ctx?.dispose();
   }
+  if (cmd === "full") {
+    const { runRecordings } = await import("./recordings.js");
+    await runRecordings(selector);
+  }
 }
-run().catch((e) => {
-  console.error(e.message.split("\n")[0].replace(/\?.*/, " [redacted]"));
-  process.exitCode = 1;
-});
+export async function refresh(api, root, cmd, selector, ctx) {
+  const file = path.join(root, "schedule.json");
+  const active = (
+    await api.list(
+      "courses?enrollment_state=active&include[]=term&include[]=teachers",
+    )
+  )
+    .filter((c) => c.name && /^\d+$/.test(c.id))
+    .map((c) => ({
+      id: c.id,
+      code: c.course_code || String(c.id),
+      name: c.name,
+      term: c.term?.name,
+      teachers: c.teachers?.map((t) => t.display_name),
+    }));
+  const courses = select(active, selector);
+  if (ctx) await remember(ctx);
+  const registry = path.join(root, "courses.json");
+  const selected = inScope(courses);
+  const retained =
+    selector === undefined
+      ? []
+      : read(registry, []).filter((c) => subject(c) && !selected(c.id));
+  const keep = inScope(retained);
+  const old = read(file, { events: [] });
+  const previous = old.events.filter(
+    (e) => selected(e.courseId) || keep(e.courseId),
+  );
+  const events = previous.filter((e) => keep(e.courseId));
+  const warnings = [],
+    materialWarnings = [];
+  const otherWarnings = (items) => (items ?? []).filter(([id]) => keep(id));
+  save(
+    registry,
+    [...retained, ...courses].sort((a, b) =>
+      String(a.id).localeCompare(String(b.id)),
+    ),
+  );
+  for (const course of courses) {
+    if (cmd !== "schedule")
+      console.log(
+        course.code,
+        await materials(api, course, root, materialWarnings),
+      );
+    if (cmd !== "courses")
+      events.push(...(await schedule(api, course, previous, warnings)));
+  }
+  if (cmd !== "courses") {
+    const data = snapshot(events, previous);
+    save(file, {
+      ...data,
+      refreshedCourseIds: courses.map((c) => c.id),
+      warnings: [...otherWarnings(old.warnings), ...warnings],
+    });
+    console.log(file, events.length, "events,", data.changes.length, "changes");
+  }
+  if (cmd !== "schedule") {
+    const wf = path.join(root, "material-warnings.json");
+    save(wf, [...otherWarnings(read(wf, [])), ...materialWarnings]);
+  }
+  warnings.push(...materialWarnings);
+  if (warnings.length) {
+    console.error(warnings);
+    process.exitCode = 2;
+  }
+}
+if (import.meta.main)
+  run().catch((e) => {
+    console.error(e.message.split("\n")[0].replace(/\?.*/, " [redacted]"));
+    process.exitCode = 1;
+  });

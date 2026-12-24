@@ -14,7 +14,17 @@ node cli.js login
 node cli.js sync
 ```
 
-login 在独立窗口等待约五分钟，请自行完成学校 SSO 和 MFA。无需提供密码或粘贴 Cookie。已有 Chrome 标签页与这个窗口不共享登录。登录成功后可重复执行 sync，过期后再运行 login。首次实测请将课程数与 Canvas All Courses 对照，抽查一份讲义、一个作业和一条公告，再重复同步核对差异。
+## 课程范围
+
+默认只同步以 2 至 6 个学科字母和四位数字开头的课程，允许一个尾字母、学期和班别后缀。ITS、HLS、无正式课号的实验室和培训项目跳过。仅当代码缺失或为纯数字时检查课程名开头。先读取选课列表，再对入选课程发起详情请求。旧目录保留在原处。
+
+- `node cli.js list` 离线预览本地课程索引。首次同步前没有索引，刷新后的索引仅保留入选课程。
+- `node cli.js full` 更新课件、日程、Zoom 和 Panopto 字幕。仅需课件和日程时用 `sync`。
+- `node cli.js full BSE1234` 只更新示例课号对应的课程。也可在 sync、courses、schedule、recordings、ics 后加完整课号、完整班别代码或 Canvas ID。大小写不限，重名时需指定班别或 ID。无匹配时停止。
+- 单课更新保留其他入选课程的已有数据。schedule.json 的 refreshedCourseIds 标记本次更新范围。单课日历另存为 canvas-ID.ics。
+- 开发时运行 `npm test`，使用临时目录与模拟数据，无需登录。
+
+login 在独立窗口等待约五分钟，请自行完成学校 SSO 和 MFA。无需提供密码或粘贴 Cookie。已有 Chrome 标签页与这个窗口不共享登录。登录成功后可重复执行 sync，过期后再运行 login。首次实测请与 Canvas All Courses 中符合课号规则的课程对照，抽查一份讲义、一个作业和一条公告，再重复同步核对差异。
 
 | 命令 | 行为 |
 | --- | --- |
@@ -77,7 +87,7 @@ ICS 只导出结构化截止时间和日历活动，关联作业与测验合并�
 
 ## 课堂录播与字幕
 
-课程同步使用请求客户端。录播命令另用无头 Chrome 打开学校发布的 Zoom 和 Panopto 播放器，不用逐页操作桌面。先登录 Canvas 并运行一次 sync。下面的课程参数可以省略，支持按 ID 或课程代码前缀筛选。
+课程同步使用请求客户端。录播命令另用无头 Chrome 打开学校发布的 Zoom 和 Panopto 播放器，不用逐页操作桌面。先登录 Canvas 并运行一次 sync。下面的课程参数可以省略，支持按 Canvas ID 或完整课号筛选。
 
 ```powershell
 node cli.js recordings

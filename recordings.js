@@ -1,3 +1,4 @@
+import { cached } from "./scope.js";
 import { buildCatalog } from "./catalog.js";
 import { zoomList, zoomViewer } from "./zoom.js";
 import { scanFolder } from "./panopto.js";
@@ -132,6 +133,9 @@ async function pano(bc, item, info, store) {
 }
 export async function runRecordings(filter, mode = "all", interactive = false) {
   const root = path.join(home, "data");
+  if (!["all", "folder", "links", "panopto", "zoom"].includes(mode))
+    throw Error("Invalid recording mode");
+  const courses = cached(root, filter);
   const ctx = await connect(),
     api = client(ctx);
   const browser = await chromium.launch({
@@ -144,13 +148,7 @@ export async function runRecordings(filter, mode = "all", interactive = false) {
     state.cookies.push(...zoomState().cookies);
     const bc = await browser.newContext({ storageState: state });
     bc.setDefaultTimeout(12000);
-    const courses = read(path.join(root, "courses.json")).filter(
-      (c) =>
-        !filter ||
-        String(c.id) === filter ||
-        c.code.toLowerCase().startsWith(filter.toLowerCase()),
-    );
-    if (!courses.length) throw Error("No matching course");
+
     for (const c of courses) {
       const dir = courseFolder(c, root);
       const recordingDir =

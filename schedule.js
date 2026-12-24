@@ -163,10 +163,11 @@ export function snapshot(events, previous) {
     schema: 1,
     zone,
     at: new Date().toISOString(),
-    events: [...events].sort((a, b) =>
-      (a.due || a.start || a.posted || "z").localeCompare(
-        b.due || b.start || b.posted || "z",
-      ),
+    events: [...events].sort(
+      (a, b) =>
+        (a.due || a.start || a.posted || "z").localeCompare(
+          b.due || b.start || b.posted || "z",
+        ) || String(a.id).localeCompare(String(b.id)),
     ),
     changes,
   };

@@ -271,7 +271,16 @@ import { search } from "./search.js";
 test("browser fixture exports visible Zoom captions, searches context and skips unchanged files", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "captions-"));
   t.after(() => fs.rmSync(root, { recursive: true }));
-  const dir = path.join(root, "polyu_test_42", "05_recording", "Transcripts");
+  fs.writeFileSync(
+    path.join(root, "courses.json"),
+    JSON.stringify([{ id: 42, code: "TEST1000" }]),
+  );
+  const dir = path.join(
+    root,
+    "polyu_test1000_42",
+    "05_recording",
+    "Transcripts",
+  );
   const store = archive(dir);
   const browser = await chromium
     .launch({ channel: "chrome" })

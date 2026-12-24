@@ -1,3 +1,4 @@
+import { cached } from "./scope.js";
 import path from "node:path";
 import fs from "node:fs";
 import { home, save } from "./client.js";
@@ -109,7 +110,7 @@ export function buildCatalog(root) {
     "| --- | ---: | ---: | ---: |",
   ];
 
-  for (const course of read(path.join(root, "courses.json"))) {
+  for (const course of cached(root)) {
     const name = fs
       .readdirSync(root)
       .find((n) => n.startsWith("polyu_") && n.endsWith("_" + course.id));

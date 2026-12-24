@@ -1,3 +1,4 @@
+import { cached } from "./scope.js";
 import fs from "node:fs";
 import path from "node:path";
 import { inspectFile } from "./courses.js";
@@ -5,7 +6,7 @@ import { home } from "./client.js";
 import { read } from "./courses.js";
 
 export function verify(root) {
-  const courses = read(path.join(root, "courses.json"));
+  const courses = cached(root);
   const schedule = read(path.join(root, "schedule.json"), { events: [] });
   const totals = {
     courses: courses.length,
