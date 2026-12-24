@@ -100,10 +100,15 @@ export function buildCatalog(root) {
   const lines = [
     "# 课堂字幕",
     "",
-    "按课程和字幕内容去重。点击录播标题查看带时间戳的课堂原文。标记 partial 的文本需要复核。",
+    "按课程和字幕内容去重。点击录播标题查看带时间戳的课堂原文。“需复核”表示字幕有缺行、时间差或其他不完整迹象。",
     "",
   ];
   const report = {};
+  const summary = [
+    "| 课程 | 通过检查 | 待复核 | 未取得 |",
+    "| --- | ---: | ---: | ---: |",
+  ];
+
   for (const course of read(path.join(root, "courses.json"))) {
     const name = fs
       .readdirSync(root)
@@ -127,6 +132,18 @@ export function buildCatalog(root) {
       review: data.review.length,
       unresolved: data.unresolved.length,
     };
+    const ok = data.groups.filter((g) => g.primary.status === "saved").length;
+    summary.push(
+      "| " +
+        course.code +
+        " | " +
+        ok +
+        " | " +
+        (data.groups.length - ok) +
+        " | " +
+        data.unresolved.length +
+        " |",
+    );
     if (fs.existsSync(dir)) save(path.join(dir, "catalog.json"), data);
     lines.push(
       "## " + course.code,
@@ -142,11 +159,14 @@ export function buildCatalog(root) {
     for (const { primary: x, sources } of data.groups.sort((a, b) =>
       (a.primary.date || a.primary.title).localeCompare(
         b.primary.date || b.primary.title,
+        "zh-HK",
+        { numeric: true },
       ),
     )) {
       const title = [x.date, x.title]
         .filter(Boolean)
         .join(" · ")
+        .replace(/\s*\(?\[redacted\]\)?/gi, "")
         .replace(/[\[\]\r\n<>]/g, " ");
       lines.push(
         "- [" +
@@ -158,7 +178,11 @@ export function buildCatalog(root) {
           " · " +
           x.count +
           " 段 · " +
-          x.status,
+          (x.status === "saved"
+            ? "通过检查"
+            : x.status === "partial"
+              ? "需复核"
+              : x.status),
       );
     }
     if (data.unresolved.length) {
@@ -175,6 +199,7 @@ export function buildCatalog(root) {
         const title = [x.date, x.title]
           .filter(Boolean)
           .join(" · ")
+          .replace(/\s*\(?\[redacted\]\)?/gi, "")
           .replace(/[\[\]\r\n<>]/g, " ");
         lines.push(
           "- " +
@@ -189,6 +214,7 @@ export function buildCatalog(root) {
     if (!total && !data.unresolved.length) lines.push("检查的来源未发现录播。");
     lines.push("");
   }
+  lines.splice(4, 0, ...summary, "");
   fs.writeFileSync(path.join(root, "TRANSCRIPTS.md"), lines.join("\n"));
   return report;
 }
