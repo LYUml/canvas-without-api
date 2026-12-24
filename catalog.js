@@ -3,7 +3,7 @@ import path from "node:path";
 import fs from "node:fs";
 import { home, save } from "./client.js";
 import { read } from "./courses.js";
-import { digest, seconds } from "./captions.js";
+import { digest, seconds, intact } from "./captions.js";
 
 function features(rows) {
   const text = rows
@@ -31,7 +31,7 @@ function compare(a, b) {
   for (const g of small.grams) if (large.grams.has(g)) common++;
   const score = common / Math.max(1, large.grams.size);
   const ratio = Math.min(a.end, b.end) / Math.max(1, a.end, b.end);
-  return { match: score >= 0.62 && ratio >= 0.88, score };
+  return { match: common >= 30 && score >= 0.62 && ratio >= 0.88, score };
 }
 export function groupTranscripts(records) {
   const groups = [],
@@ -39,6 +39,8 @@ export function groupTranscripts(records) {
   records.sort(
     (a, b) =>
       Number(b.status === "saved") - Number(a.status === "saved") ||
+      seconds(b.rows.at(-1)?.time || "0") -
+        seconds(a.rows.at(-1)?.time || "0") ||
       b.rows.length - a.rows.length ||
       a.id.localeCompare(b.id),
   );
@@ -46,7 +48,9 @@ export function groupTranscripts(records) {
     const f = features(rows);
     const best = groups
       .map((g) => ({ g, ...compare(g.f, f) }))
-      .sort((a, b) => b.score - a.score)[0];
+      .sort(
+        (a, b) => Number(b.match) - Number(a.match) || b.score - a.score,
+      )[0];
     if (best?.match) best.g.sources.push({ ...item, similarity: best.score });
     else {
       if (best?.score >= 0.12)
@@ -74,22 +78,13 @@ export function catalog(dir) {
       date,
       count,
       last,
+      lastAttempt: x.lastAttempt,
     };
     if (!file || !x.raw) {
       unresolved.push(item);
       continue;
     }
-    if (
-      [
-        [file, x.hash],
-        [x.raw, x.rawHash],
-      ].some(
-        ([n, h]) =>
-          path.basename(n) !== n ||
-          !fs.existsSync(path.join(dir, n)) ||
-          digest(fs.readFileSync(path.join(dir, n))) !== h,
-      )
-    ) {
+    if (!intact(dir, x)) {
       unresolved.push({ ...item, status: "modified_or_missing" });
       continue;
     }
@@ -212,7 +207,7 @@ export function buildCatalog(root) {
         );
       }
     }
-    if (!total && !data.unresolved.length) lines.push("检查的来源未发现录播。");
+    if (!total && !data.unresolved.length) lines.push("本地清单暂无录播记录。");
     lines.push("");
   }
   lines.splice(4, 0, ...summary, "");

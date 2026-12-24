@@ -37,7 +37,12 @@ async function virtualRows(node) {
     for (const row of box.querySelectorAll(
       ".transcript-list-item[data-index]",
     )) {
-      if (row.dataset.active !== "true") continue;
+      if (
+        row.dataset.active === "false" ||
+        !/^\d{1,6}$/.test(row.dataset.index) ||
+        !row.getClientRects().length
+      )
+        continue;
       const text = row.querySelector(".timeline .text")?.innerText?.trim();
       if (!text) continue;
       const header = row.querySelector(".user-info")?.innerText || "";
@@ -60,9 +65,10 @@ async function virtualRows(node) {
   let end = false;
   await wait(1200);
   for (let pass = 0; pass < 3; pass++) {
+    end = false;
     box.scrollTop = 0;
     await wait(650);
-    for (let i = 0; i < 100; i++) {
+    for (let i = 0; i < 200; i++) {
       scan();
       const top = box.scrollTop;
       if (top + box.clientHeight >= box.scrollHeight - 2) {
@@ -79,13 +85,32 @@ async function virtualRows(node) {
     if (end && result.size && result.size === Math.max(...result.keys()) + 1)
       break;
   }
+  // Estimate missing positions from index and total scroll height.
+  if (result.size) {
+    const max = Math.max(...result.keys());
+    const targets = [];
+    for (let i = 0; i <= max; i++) {
+      if (result.has(i)) continue;
+      const start = i;
+      while (i < max && !result.has(i + 1)) i++;
+      targets.push((start + i) / 2);
+    }
+    for (const idx of targets.slice(0, 60)) {
+      box.scrollTop = Math.max(
+        0,
+        (box.scrollHeight * (idx + 0.5)) / (max + 1) - box.clientHeight / 2,
+      );
+      await wait(240);
+      scan();
+    }
+  }
   observer.disconnect();
   return {
     rows: Array.from(result.entries())
       .sort((a, b) => a[0] - b[0])
       .map((a) => a[1]),
     end,
-    missing: Math.max(...result.keys()) + 1 - result.size,
+    missing: result.size ? Math.max(...result.keys()) + 1 - result.size : 0,
   };
 }
 export function zoomLines(batch) {
@@ -105,17 +130,28 @@ export function zoomLines(batch) {
 export async function zoomViewer(q, info, store, passcode) {
   await readClip(q, info, store, passcode);
   if (
-    !store.data[info.id]?.file ||
+    (!store.data[info.id]?.file &&
+      store.data[info.id]?.status !== "no_captions") ||
     store.data[info.id].status === "player_unavailable"
+  )
+    return;
+  if (
+    store.data[info.id].lastAttempt &&
+    store.data[info.id].lastAttempt.status !== "partial"
   )
     return;
   const multi = q.locator(".vjs-multiple-clip-control").first();
   const text = await multi.innerText({ timeout: 1000 }).catch(() => "");
-  const total = Number(text.match(/\d+/)?.[0] || 1);
-  store.annotate?.(info.id, { clips: total });
+  const total = Math.max(1, ...(text.match(/\d+/g) || []).map(Number));
+  store.annotate?.(info.id, {
+    clips: Math.max(total, store.data[info.id].clips || 1),
+  });
   for (let clip = 2; clip <= Math.min(total, 30); clip++) {
     const entry = {
-      ...info,
+      course: info.course,
+      source: info.source,
+      date: info.date,
+      platform: info.platform,
       id: digest(info.id + "#" + clip),
       parent: info.id,
       clip,
@@ -123,15 +159,17 @@ export async function zoomViewer(q, info, store, passcode) {
     };
     try {
       const button = multi.locator(".button-next button").first();
-      const old = await q
-        .locator(".transcript-list-item")
-        .first()
-        .getAttribute("aria-label", { timeout: 1500 })
-        .catch(() => null);
+      const old = await q.evaluate(() => {
+        const el = document.querySelector(".transcript-list-item");
+        return el?.ariaLabel || el?.innerText || "";
+      });
       await button.evaluate((b) => b.click());
       await q.waitForFunction(
-        (old) =>
-          document.querySelector(".transcript-list-item")?.ariaLabel !== old,
+        (old) => {
+          const el = document.querySelector(".transcript-list-item");
+          const label = el?.ariaLabel || el?.innerText;
+          return label && label !== old;
+        },
         old,
         { timeout: 16000 },
       );
@@ -139,11 +177,25 @@ export async function zoomViewer(q, info, store, passcode) {
         .locator(".transcript-list-item")
         .first()
         .waitFor({ timeout: 25000 });
-      await readClip(q, entry, store);
+      if (!store.valid(entry.id)) await readClip(q, entry, store);
     } catch {
       store.record(entry, [], "clip_unavailable");
+      break;
     }
   }
+}
+export function mediaDuration(nodes) {
+  const media = nodes.filter(
+    (n) => Number.isFinite(n.duration) && n.duration > 0,
+  );
+  const playing = media.filter((n) => !n.paused && !n.ended);
+  const visible = media.filter((n) => n.getClientRects().length);
+  const candidates = playing.length
+    ? playing
+    : visible.length
+      ? visible
+      : media;
+  return Math.max(0, ...candidates.map((n) => n.duration));
 }
 async function readClip(q, info, store, passcode) {
   try {
@@ -198,9 +250,7 @@ async function readClip(q, info, store, passcode) {
         () => false,
       ))
     ) {
-      const d = await q
-        .locator("video,audio")
-        .evaluateAll((ns) => Math.max(0, ...ns.map((x) => x.duration || 0)));
+      const d = await q.locator("video,audio").evaluateAll(mediaDuration);
       if (d) {
         info.duration = String(Math.floor(d));
         return store.record(info, [], "no_captions");
@@ -221,9 +271,8 @@ async function readClip(q, info, store, passcode) {
       const capture = await virtual.evaluate(virtualRows);
       if (capture?.rows.length) {
         const duration = await q
-          .locator("video")
-          .first()
-          .evaluate((v) => v.duration || 0);
+          .locator("video,audio")
+          .evaluateAll(mediaDuration);
         info.duration = String(Math.floor(duration));
         info.virtual = true;
         info.missingIndices = capture.missing;
@@ -248,29 +297,6 @@ async function readClip(q, info, store, passcode) {
         seen.add(line);
         rows.push(time[0] + "\n" + text);
       }
-      if (batch.length > 40 && (await q.locator("video").count())) {
-        const last = rows.at(-1)?.split("\n")[0];
-        const duration = await q
-          .locator("video")
-          .first()
-          .evaluate((v) => v.duration);
-        if (
-          last &&
-          duration &&
-          duration - last.split(":").reduce((a, b) => 60 * a + Number(b), 0) <
-            180
-        ) {
-          complete = true;
-          break;
-        }
-      }
-      if (
-        batch.length > 100 &&
-        (await parts.last().evaluate((n) => !!n.ariaLabel))
-      ) {
-        complete = true;
-        break;
-      }
       const moved = await panel.evaluate((n) => {
         while (n && n.scrollHeight <= n.clientHeight + 1) n = n.parentElement;
         if (!n || n === document.body || n === document.documentElement)
@@ -285,14 +311,7 @@ async function readClip(q, info, store, passcode) {
       }
       await q.waitForTimeout(150);
     }
-    const duration = await q
-      .locator("video,audio")
-      .evaluateAll((ns) =>
-        Math.max(
-          0,
-          ...ns.map((n) => (Number.isFinite(n.duration) ? n.duration : 0)),
-        ),
-      );
+    const duration = await q.locator("video,audio").evaluateAll(mediaDuration);
     info.duration = duration ? String(Math.floor(duration)) : null;
     info.partial = !complete || !duration;
     store.record(info, parseRows(rows, true), "no_captions");
@@ -355,11 +374,7 @@ export async function zoomList(bc, tab, c, store, authenticated) {
             source,
           };
         count++;
-        if (
-          store.valid(id) &&
-          !(process.env.CANVAS_RECHECK === "1" && !store.data[id].virtual)
-        )
-          continue;
+        if (store.valid(id)) continue;
         if (!authenticated) {
           store.record(info, [], "authentication_required");
           continue;
@@ -370,8 +385,8 @@ export async function zoomList(bc, tab, c, store, authenticated) {
           await rows.nth(n).getByText(cols[0], { exact: true }).first().click();
           const buttons = z.getByRole("button", { name: /播放|Play/i });
           await buttons.first().waitFor();
-          const opened = bc
-            .waitForEvent("page", { timeout: 15000 })
+          const opened = page
+            .waitForEvent("popup", { timeout: 15000 })
             .catch(() => null);
           await buttons.first().click();
           const q = await opened;

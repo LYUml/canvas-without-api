@@ -23,23 +23,38 @@ export function parseRows(rows, timeFirst = false) {
   }
   return out;
 }
-export function archive(dir) {
+export function intact(dir, x) {
+  return (
+    !!x &&
+    [x.file, x.raw].every(
+      (name, i) =>
+        typeof name === "string" &&
+        name &&
+        path.basename(name) === name &&
+        fs.existsSync(path.join(dir, name)) &&
+        digest(fs.readFileSync(path.join(dir, name))) ===
+          [x.hash, x.rawHash][i],
+    )
+  );
+}
+export function archive(
+  dir,
+  { recheck = process.env.CANVAS_RECHECK === "1" } = {},
+) {
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, "manifest.json");
   const data = read(file, {});
-  for (const [key, x] of Object.entries(data))
-    if (
-      x.status === "player_unavailable" &&
-      !x.file &&
-      x.platform === "Panopto" &&
-      Object.values(data).some(
-        (y) =>
-          y.title === x.title &&
-          y.platform === x.platform &&
-          y.status === "saved",
-      )
-    )
-      delete data[key];
+  const attempted = new Set();
+  const skipped = new Set();
+  const stats = {
+    checked: 0,
+    skipped: 0,
+    newFiles: 0,
+    unchanged: 0,
+    updated: 0,
+    retained: 0,
+    failed: 0,
+  };
   function flush() {
     save(file, data);
     fs.writeFileSync(
@@ -54,32 +69,49 @@ export function archive(dir) {
     );
   }
   function valid(id) {
+    if (recheck && !attempted.has(id)) return false;
     const x = data[id];
     if (
       x?.platform === "Zoom" &&
       !x.parent &&
-      (!x.clips ||
+      (!Number.isInteger(x.clips) ||
+        x.clips < 1 ||
         x.clips > 30 ||
         Array.from({ length: x.clips - 1 }, (_, i) =>
           digest(id + "#" + (i + 2)),
-        ).some((key) => !valid(key)))
+        ).some(
+          (key) =>
+            data[key]?.status !== "saved" ||
+            data[key].lastAttempt ||
+            !intact(dir, data[key]),
+        ))
     )
       return false;
-    return !!(
-      x?.status === "saved" &&
-      [x.file, x.raw].every(
-        (name, i) =>
-          name &&
-          path.basename(name) === name &&
-          fs.existsSync(path.join(dir, name)) &&
-          digest(fs.readFileSync(path.join(dir, name))) ===
-            [x.hash, x.rawHash][i],
-      )
-    );
+    const ok = x?.status === "saved" && !x.lastAttempt && intact(dir, x);
+    if (ok && !attempted.has(id)) {
+      skipped.add(id);
+      stats.skipped = skipped.size;
+    }
+    return ok;
   }
   function record(info, rows = [], status = "unavailable") {
     const id = info.id;
+    attempted.add(id);
+    stats.checked++;
+    const prior = data[id];
+    const usable = intact(dir, prior);
+    const preserve = (reason) => {
+      stats.retained++;
+      prior.lastAttempt = {
+        status: reason,
+        checked: new Date().toISOString(),
+        count: rows.length,
+      };
+      flush();
+    };
     if (!rows.length) {
+      if (usable) return preserve(status);
+      stats.failed++;
       data[id] = {
         ...data[id],
         ...info,
@@ -89,16 +121,6 @@ export function archive(dir) {
       flush();
       return;
     }
-    const prior = data[id];
-    if (
-      info.virtual &&
-      prior?.virtual &&
-      prior.missingIndices < info.missingIndices &&
-      prior.file &&
-      fs.existsSync(path.join(dir, prior.file)) &&
-      fs.existsSync(path.join(dir, prior.raw))
-    )
-      return;
     const first = rows[0].time,
       last = rows.at(-1).time;
     const ordered = rows.every(
@@ -112,6 +134,20 @@ export function archive(dir) {
       !info.partial
         ? "saved"
         : "partial";
+    if (
+      usable &&
+      status === "partial" &&
+      (prior.status === "saved" ||
+        (prior.status === "partial" &&
+          ((prior.virtual &&
+            info.virtual &&
+            prior.missingIndices < info.missingIndices &&
+            seconds(last) <= seconds(prior.last)) ||
+            (rows.length < prior.count &&
+              seconds(last) <= seconds(prior.last)) ||
+            (!ordered && prior.ordered))))
+    )
+      return preserve("partial");
     const raw = JSON.stringify(rows, null, 2) + "\n";
     const stamp = new Date().toISOString();
     const text =
@@ -138,22 +174,21 @@ export function archive(dir) {
       [".txt", ".json"].some((ext) => fs.existsSync(path.join(dir, base + ext)))
     )
       base = stem + "_" + ++i;
-    if (
-      data[id]?.rawHash === digest(raw) &&
-      data[id].file &&
-      fs.existsSync(path.join(dir, data[id].file)) &&
-      digest(fs.readFileSync(path.join(dir, data[id].file))) ===
-        data[id].hash &&
-      fs.existsSync(path.join(dir, data[id].raw)) &&
-      digest(fs.readFileSync(path.join(dir, data[id].raw))) === digest(raw)
-    ) {
-      Object.assign(data[id], info, { checked: stamp, status });
+    if (usable && prior.rawHash === digest(raw)) {
+      for (const key of ["missingIndices", "virtual", "partial", "duration"])
+        delete prior[key];
+      stats.unchanged++;
+      delete prior.lastAttempt;
+      Object.assign(prior, info, { checked: stamp, status, gap, ordered });
       flush();
       return;
     }
     fs.writeFileSync(path.join(dir, base + ".txt"), text, { flag: "wx" });
     fs.writeFileSync(path.join(dir, base + ".json"), raw, { flag: "wx" });
+    if (prior?.file) stats.updated++;
+    else stats.newFiles++;
     data[id] = {
+      ...(prior?.clips ? { clips: prior.clips } : {}),
       ...info,
       status,
       count: rows.length,
@@ -169,10 +204,10 @@ export function archive(dir) {
     };
     flush();
   }
-  if (Object.keys(data).length) flush();
+
   function annotate(id, fields) {
     Object.assign(data[id], fields);
     flush();
   }
-  return { valid, record, data, annotate };
+  return { valid, record, data, annotate, stats };
 }

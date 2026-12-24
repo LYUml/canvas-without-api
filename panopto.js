@@ -1,6 +1,87 @@
 import { origin } from "./client.js";
 import { digest, parseRows } from "./captions.js";
 const host = "polyu.ap.panopto.com";
+export function viewerUrl(url) {
+  const u = new URL(url);
+  const id = u.searchParams.get("id");
+  if (
+    u.origin !== "https://" + host ||
+    !/^\/Panopto\/Pages\/(Embed|Viewer)\.aspx$/i.test(u.pathname) ||
+    !id
+  )
+    return null;
+  return u.origin + "/Panopto/Pages/Viewer.aspx?id=" + encodeURIComponent(id);
+}
+export async function capturePanopto(q, info, store) {
+  if (
+    q.url().includes("/Auth/Login") ||
+    (await q.locator("#providerDropdown").isVisible())
+  )
+    return store.record(info, [], "authentication_required");
+  await q
+    .getByText("Captions", { exact: true })
+    .filter({ visible: true })
+    .first()
+    .click({ timeout: 18000 });
+  const rows = q.locator("li.index-event:visible");
+  if (
+    !(await rows
+      .first()
+      .waitFor({ timeout: 9000 })
+      .then(
+        () => true,
+        () => false,
+      ))
+  ) {
+    const body = await q.locator("body").innerText();
+    return store.record(
+      info,
+      [],
+      body.includes("Auto-generated captions")
+        ? "no_captions"
+        : "player_unavailable",
+    );
+  }
+  const slider = q.locator('[aria-label="Session time"]').first();
+  const duration = Number(
+    await slider
+      .getAttribute("aria-valuemax", { timeout: 5000 })
+      .catch(() => null),
+  );
+  if (duration) info.duration = String(Math.floor(duration));
+  const batches = new Set();
+  let stable = 0,
+    previous = "";
+  for (let i = 0; i < 400; i++) {
+    const texts = await rows.allInnerTexts();
+    const signature = JSON.stringify(texts);
+    const bottom = await rows.last().evaluate((el) => {
+      let box = el.parentElement;
+      while (box && box !== document.body) {
+        if (
+          box.scrollHeight > box.clientHeight + 1 &&
+          /auto|scroll/.test(getComputedStyle(box).overflowY)
+        ) {
+          const before = box.scrollTop;
+          box.scrollTop += Math.max(1, box.clientHeight * 0.7);
+          return box.scrollTop === before;
+        }
+        box = box.parentElement;
+      }
+      return true;
+    });
+    if (signature !== previous)
+      for (const text of texts) batches.add(text.trim());
+    stable = bottom && signature === previous ? stable + 1 : 0;
+    if (stable >= 3) break;
+    previous = signature;
+    await q.waitForTimeout(bottom ? 350 : 150);
+  }
+  const unique = [...batches];
+  const cues = parseRows(unique);
+  info.partial = !duration || stable < 3 || cues.length < unique.length * 0.97;
+  store.record(info, cues, "no_captions");
+}
 export async function scanFolder(bc, tab, c, store) {
   const page = await bc.newPage();
   const jobs = new Map();
@@ -33,12 +114,12 @@ export async function scanFolder(bc, tab, c, store) {
         const u = new URL(url);
         if (!title || u.hostname !== host || !u.searchParams.get("id"))
           continue;
-        const source =
-          u.origin +
-          u.pathname +
-          "?id=" +
-          encodeURIComponent(u.searchParams.get("id"));
-        const id = digest(source);
+        const source = viewerUrl(url);
+        if (!source) continue;
+        const id =
+          Object.values(store.data).find(
+            (x) => x.platform === "Panopto" && x.source === source,
+          )?.id ?? digest(source);
         jobs.set(id, {
           url,
           id,
@@ -81,43 +162,7 @@ export async function scanFolder(bc, tab, c, store) {
         const q = await bc.newPage();
         try {
           await q.goto(url, { waitUntil: "domcontentloaded" });
-          await q
-            .locator("body")
-            .getByText("Captions", { exact: true })
-            .filter({ visible: true })
-            .first()
-            .click({ timeout: 18000 });
-          const present = await q
-            .locator("li.index-event:visible")
-            .first()
-            .waitFor({ timeout: 9000 })
-            .then(
-              () => true,
-              () => false,
-            );
-          if (!present) {
-            const panel = await q.locator("body").innerText();
-            store.record(
-              info,
-              [],
-              panel.includes("Auto-generated captions")
-                ? "no_captions"
-                : "player_unavailable",
-            );
-            continue;
-          }
-          await q.waitForTimeout(650);
-          const raw = await q.locator("li.index-event:visible").allInnerTexts();
-          const duration = Number(
-            await q
-              .locator('[aria-label="Session time"]')
-              .first()
-              .getAttribute("aria-valuemax", { timeout: 5000 }),
-          );
-          const cues = parseRows(raw);
-          info.duration = String(Math.floor(duration));
-          info.partial = !duration || cues.length < raw.length * 0.97;
-          store.record(info, cues, "no_captions");
+          await capturePanopto(q, info, store);
         } catch (e) {
           console.log(
             c.code,

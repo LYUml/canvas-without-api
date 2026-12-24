@@ -1,11 +1,11 @@
 import { cached } from "./scope.js";
 import { buildCatalog } from "./catalog.js";
 import { zoomList, zoomViewer } from "./zoom.js";
-import { scanFolder } from "./panopto.js";
+import { scanFolder, capturePanopto, viewerUrl } from "./panopto.js";
 import { chromium } from "playwright";
-import { connect, client, origin, home } from "./client.js";
-import { courseFolder, read } from "./courses.js";
-import { archive, parseRows, digest } from "./captions.js";
+import { connect, client, origin, home, save } from "./client.js";
+import { courseFolder } from "./courses.js";
+import { archive, digest } from "./captions.js";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { parseFragment } from "parse5";
@@ -37,7 +37,7 @@ export function sources(html, c) {
         });
       if (
         u.origin === "https://polyu.ap.panopto.com" &&
-        u.pathname === "/Panopto/Pages/Embed.aspx" &&
+        /^\/Panopto\/Pages\/(Embed|Viewer)\.aspx$/i.test(u.pathname) &&
         u.searchParams.has("id")
       )
         items.push({
@@ -72,6 +72,18 @@ export function sources(html, c) {
   }
   return items;
 }
+export function recordingId(item, data) {
+  const old = digest(item.url);
+  if (item.platform !== "Panopto") return old;
+  const source = viewerUrl(item.url);
+  if (!source) return old;
+  const canonical = digest(source);
+  return data[canonical]
+    ? canonical
+    : (Object.values(data).find(
+        (x) => x.platform === "Panopto" && x.source === source,
+      )?.id ?? (data[old] ? old : canonical));
+}
 async function pano(bc, item, info, store) {
   const page = await bc.newPage();
   let viewer;
@@ -94,44 +106,37 @@ async function pano(bc, item, info, store) {
       )
         return store.record(info, [], "authentication_required");
     }
+    if (viewerUrl(frame.url()) && /\/Viewer\.aspx/i.test(frame.url())) {
+      info.source = viewerUrl(frame.url());
+      return await capturePanopto(frame, info, store);
+    }
     const link = frame
       .locator('[title="Watch in Panopto"],[aria-label="Watch in Panopto"]')
       .first();
     await link.waitFor({ state: "attached", timeout: 18000 });
-    const opened = bc
-      .waitForEvent("page", { timeout: 12000 })
+    const opened = page
+      .waitForEvent("popup", { timeout: 12000 })
       .catch(() => null);
     await frame.locator("body").hover();
     await link.evaluate((el) => el.click());
     viewer = await opened;
     if (!viewer) throw Error("no viewer");
     await viewer.waitForLoadState("domcontentloaded");
-    const tab = viewer.getByText("Captions", { exact: true }).first();
-    await tab.click({ timeout: 20000 });
-    const rows = viewer.locator("li.index-event:visible");
-    await rows.first().waitFor({ timeout: 10000 });
-    const slider = viewer.locator('[aria-label="Session time"]').first();
-    const max = Number(
-      await slider.getAttribute("aria-valuemax", { timeout: 5000 }),
-    );
-    if (max) info.duration = String(Math.floor(max));
-    const u = new URL(viewer.url());
-    if (u.host === "polyu.ap.panopto.com" && u.searchParams.has("id"))
-      info.source =
-        u.origin +
-        u.pathname +
-        "?id=" +
-        encodeURIComponent(u.searchParams.get("id"));
-    const text = await rows.allInnerTexts();
-    const cues = parseRows(text);
-    info.partial = cues.length < text.length * 0.98 || !max;
-    store.record(info, cues, "no_captions");
+    const source = viewerUrl(viewer.url());
+    if (!source) throw Error("Unrecognized player");
+    info.source = source;
+    await capturePanopto(viewer, info, store);
   } finally {
     await viewer?.close().catch(() => {});
     await page.close().catch(() => {});
   }
 }
-export async function runRecordings(filter, mode = "all", interactive = false) {
+export async function runRecordings(
+  filter,
+  mode = "all",
+  interactive = false,
+  recheck = process.env.CANVAS_RECHECK === "1",
+) {
   const root = path.join(home, "data");
   if (!["all", "folder", "links", "panopto", "zoom"].includes(mode))
     throw Error("Invalid recording mode");
@@ -155,15 +160,51 @@ export async function runRecordings(filter, mode = "all", interactive = false) {
         ["05_recording", "97_recording"].find((x) =>
           existsSync(path.join(dir, x)),
         ) || "05_recording";
-      const store = archive(path.join(dir, recordingDir, "Transcripts"));
+      const target = path.join(dir, recordingDir, "Transcripts");
+      const store = archive(target, { recheck });
+      const scan = {
+        mode,
+        stats: store.stats,
+        started: new Date().toISOString(),
+        errors: [],
+        completed: false,
+      };
+      const log = () => save(path.join(target, "scan.json"), scan);
+      log();
+      function failed(stage) {
+        scan.errors.push(stage);
+        process.exitCode = 2;
+        log();
+        return [];
+      }
+      const list = (part) =>
+        api.list(route + part).catch(() => failed(part.split("?")[0]));
+      const finish = () => {
+        scan.completed = true;
+        scan.finished = new Date().toISOString();
+        console.log(c.code, "incremental", store.stats);
+        if (
+          Object.values(store.data).some(
+            (x) =>
+              (x.status !== "saved" || x.lastAttempt) &&
+              (["all", "links"].includes(mode) ||
+                x.platform.toLowerCase() === mode ||
+                (["folder", "panopto"].includes(mode) &&
+                  ["Panopto", "Embed"].includes(x.platform))),
+          )
+        )
+          process.exitCode = 2;
+        log();
+      };
       const route = "courses/" + c.id + "/";
       const queue = new Map();
-      const tabs = await api.list(route + "tabs");
+      const tabs = await list("tabs");
       const tab = tabs.find((t) => t.label === "Panopto Video");
       if (tab && !["zoom", "links"].includes(mode)) {
         try {
           await scanFolder(bc, tab, c, store);
         } catch (e) {
+          failed("Panopto folder");
           console.log(
             c.code,
             e.name,
@@ -171,7 +212,11 @@ export async function runRecordings(filter, mode = "all", interactive = false) {
           );
         }
       }
-      if (mode === "folder") continue;
+      if (mode === "folder") {
+        if (!tab) failed("Panopto tab");
+        finish();
+        continue;
+      }
       const zoom = tabs.find((t) => t.label === "Zoom");
       const authenticated = state.cookies.some((c) =>
         /(^|\.)zoom\.us$/.test(c.domain),
@@ -180,6 +225,7 @@ export async function runRecordings(filter, mode = "all", interactive = false) {
         try {
           await zoomList(bc, zoom, c, store, authenticated);
         } catch (e) {
+          failed("Zoom folder");
           console.log(
             c.code,
             "Zoom folder unavailable",
@@ -190,28 +236,47 @@ export async function runRecordings(filter, mode = "all", interactive = false) {
       }
       const pages = new Set();
       if (tabs.some((t) => t.id === "pages"))
-        for (const p of await api.list(route + "pages").catch(() => []))
-          pages.add(p.url);
-      const modules = await api
-        .list(route + "modules?include[]=items")
-        .catch(() => []);
+        for (const p of await list("pages")) pages.add(p.url);
+      const modules = await list("modules?include[]=items");
       for (const m of modules) {
         const children =
           m.items?.length === m.items_count
             ? m.items
-            : await api
-                .list(route + "modules/" + m.id + "/items")
-                .catch(() => []);
-        for (const i of children) if (i.page_url) pages.add(i.page_url);
+            : await list("modules/" + m.id + "/items");
+        for (const i of children) {
+          if (i.page_url) pages.add(i.page_url);
+          if (
+            i.type === "ExternalUrl" &&
+            i.external_url &&
+            URL.canParse(i.external_url)
+          ) {
+            const safe = new URL(i.external_url).href
+              .replaceAll("&", "&amp;")
+              .replaceAll('"', "&quot;");
+            for (const item of sources('<a href="' + safe + '"></a>', c)) {
+              const id = recordingId(item, store.data);
+              queue.set(id, {
+                item,
+                info: {
+                  id,
+                  course: c.code,
+                  platform: item.platform,
+                  title: i.title,
+                  source: origin + "/" + route + "modules/items/" + i.id,
+                },
+              });
+            }
+          }
+        }
       }
       for (const routeName of [
         "assignments",
         "discussion_topics?only_announcements=true",
       ]) {
-        for (const x of await api.list(route + routeName).catch(() => [])) {
+        for (const x of await list(routeName)) {
           for (const item of sources(x.description || x.message, c)) {
-            const id = digest(item.url);
-            if (!queue.has(id))
+            const id = recordingId(item, store.data);
+            if (!queue.has(id) || item.passcode)
               queue.set(id, {
                 item,
                 info: {
@@ -229,11 +294,14 @@ export async function runRecordings(filter, mode = "all", interactive = false) {
       for (const slug of pages) {
         const p = await api
           .detail(route + "pages/" + encodeURIComponent(slug))
-          .catch(() => null);
+          .catch(() => {
+            failed("page detail");
+            return null;
+          });
         if (!p) continue;
         for (const item of sources(p.body, c)) {
-          const id = digest(item.url);
-          if (!queue.has(id))
+          const id = recordingId(item, store.data);
+          if (!queue.has(id) || item.passcode)
             queue.set(id, {
               item,
               info: {
@@ -277,10 +345,13 @@ export async function runRecordings(filter, mode = "all", interactive = false) {
       const items = queue.values();
       async function worker() {
         for (const { item, info } of items) {
+          if (
+            (mode === "zoom" && item.platform !== "Zoom") ||
+            (mode === "panopto" && item.platform === "Zoom")
+          )
+            continue;
           if (store.valid(info.id)) continue;
           if (item.platform === "Zoom") {
-            if (mode === "panopto") continue;
-
             const q = await bc.newPage();
             try {
               await q.goto(item.url, { waitUntil: "domcontentloaded" });
@@ -292,14 +363,7 @@ export async function runRecordings(filter, mode = "all", interactive = false) {
             }
             continue;
           }
-          if (
-            mode === "zoom" ||
-            mode === "links" ||
-            Object.values(store.data).some(
-              (x) => x.title === info.title && store.valid(x.id),
-            )
-          )
-            continue;
+
           try {
             await pano(bc, item, info, store);
           } catch (e) {
@@ -319,15 +383,8 @@ export async function runRecordings(filter, mode = "all", interactive = false) {
         const key = x.platform + " " + x.status;
         summary[key] = (summary[key] || 0) + 1;
       }
+      finish();
       console.log(c.code, summary);
-      if (
-        Object.values(store.data).some(
-          (x) =>
-            x.status !== "saved" &&
-            (mode === "all" || x.platform.toLowerCase() === mode),
-        )
-      )
-        process.exitCode = 2;
     }
   } finally {
     await browser.close();

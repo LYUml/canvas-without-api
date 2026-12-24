@@ -26,6 +26,8 @@ node cli.js agenda [课程]                七日日程与近期通知（离线 
 node cli.js full [课程]                  资料、日程、录播字幕
 node cli.js sync [课程]                  资料和日程
 node cli.js courses|schedule [课程]      仅资料或日程
+node cli.js audit [课程]                 离线字幕检查
+node cli.js recheck 课程                 重新检查该课的全部字幕
 node cli.js recordings [课程] [zoom|panopto|links|folder]
 node cli.js ics [课程]                   导出本地日历
 node cli.js login|logout|demo
@@ -50,6 +52,16 @@ node cli.js zoom-login|panopto-login [课程]
   if (cmd === "panopto-login") {
     const { runRecordings } = await import("./recordings.js");
     return runRecordings(process.argv[3], "panopto", true);
+  }
+  if (cmd === "audit") {
+    const { audit } = await import("./audit.js");
+    console.log(JSON.stringify(audit(root, selector), null, 2));
+    return;
+  }
+  if (cmd === "recheck") {
+    if (!selector) throw Error("Specify a course for recheck");
+    const { runRecordings } = await import("./recordings.js");
+    return runRecordings(selector, "all", false, true);
   }
   if (cmd === "recordings") {
     const { runRecordings } = await import("./recordings.js");
