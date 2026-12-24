@@ -12,3 +12,7 @@
 ## 录播参考
 
 [原版字幕规范](https://github.com/LYUml/canvas-course-sync/blob/main/references/transcripts.md) 要求按来源留下字幕和时间戳。[Panopto Transcript Downloader](https://github.com/evccedtech/panopto-transcript-downloader) 和 [vtt-to-script](https://github.com/incharge/vtt-to-script) 展示了字幕导出与纯文本整理方式。本项目以学生播放器中可读的字幕为准，分别存储文本与分段数据。课程目录使用平台提供的有效跳转链接，清单只保存不含临时凭据的稳定链接。Zoom 的 LTI 课程列表与录播播放页可能要求不同的登录状态。
+
+
+
+[Zoom_transcript_HTML_to_vtt](https://github.com/hg-hg/Zoom_transcript_HTML_to_vtt) 从保存的 Zoom 页面提取时间和文本。此处实测同时存在带逐行可访问标签和虚拟滚动两种布局，静态 HTML 不足以覆盖后者。项目通过已授权播放页分段读取，保留来源信息，将跨平台去重放在本地目录和搜索阶段。

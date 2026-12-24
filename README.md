@@ -84,18 +84,30 @@ node cli.js recordings
 node cli.js recordings COURSE_CODE panopto
 node cli.js recordings COURSE_CODE zoom
 node cli.js zoom-login
+node cli.js panopto-login COURSE_CODE
+node catalog.js
 node search.js
 node search.js "assignment" COURSE_CODE
 node zoom-auth.js logout
 ```
 
-zoom-login 会打开 Chrome 供你完成 PolyU Zoom SSO，成功后继续扫描 Zoom。Zoom 会话和 Canvas 会话分别保存及清除。Windows 使用当前账户 DPAPI，其他系统仅依赖文件权限。学校 MFA 或录播权限仍然适用。Zoom 目录使用课程云录制列表的默认日期范围和可见翻页控件。每行优先用第一个播放项，另检查课件页面内的分享链接。多段独立视频、不同界面语言或平台权限可能导致遗漏。云录制列表和页面链接可能指向同一堂课，条目数不可直接当作课次数。
+zoom-login 会打开 Chrome 供你完成 PolyU Zoom SSO，成功后继续扫描 Zoom。Zoom 会话和 Canvas 会话分别保存及清除。作业说明里的独立 Panopto 嵌入链接可能要求再次认证，panopto-login 在临时 Chrome 窗口使用学校 Canvas 登录选项，仅对本次运行有效。Windows 使用当前账户 DPAPI，其他系统仅依赖文件权限。学校 MFA 或录播权限仍然适用。Zoom 目录使用课程云录制列表的默认日期范围和可见翻页控件。每行优先用第一个播放项，按播放器提供的下一段按钮追踪分段（每个入口最多 30 段），另检查课件页面内的分享链接。多段独立视频、不同界面语言或平台权限可能导致遗漏。云录制列表和页面链接可能指向同一堂课，条目数不可直接当作课次数。
 
 字幕保存在课程的 05_recording/Transcripts 下，已有 97_recording 时可沿用。INDEX.txt 提供索引，manifest.json 记录来源、首尾时间、哈希和状态。每份字幕有一份逐段 JSON 和可读 TXT，保留播放器原有文字，自动识别内容可能有误。搜索默认显示前 20 条匹配及上下文。字幕是个人学习资料，请勿公开分享。
 
 - saved 表示读到了字幕且通过基本顺序和末尾间隔检查。无法据此确认每句话都被转写。
 - partial 表示尾部空缺超过三分钟、时长未知、分段异常或未翻到底。重跑时会复查，保留旧文件。
 - authentication_required、passcode_required 和 player_unavailable 分别表示需要登录、缺少课程提供的访问码或播放器不可用。no_captions 表示字幕面板未返回可用内容。
-- 仅保存平台已有字幕。不下载整场录音，也不将课堂音视频发给第三方转写。Zoom 列表、登录跳转已实测，登录后的字幕解析只通过浏览器模拟页面验证。Panopto 已通过实际课程验证。
+- 仅保存平台已有字幕。不下载整场录音，也不将课堂音视频发给第三方转写。Zoom 和 Panopto 已通过实际课程验证。录播不可用不代表课程没有安排。
 
 独立 Quiz 列表不可用时，会从作业中的 quiz_id 生成带有 source=assignment 的关联测验记录，不推断时长。统计截止日期时跳过有 linked 的重复测验。课件扫描会检查可见 Pages 列表和模块中列出的页面。
+
+
+
+## 字幕目录与去重
+
+录播命令结束后生成 data/TRANSCRIPTS.md，可用 `node catalog.js` 离线重建。每课的 catalog.json 保留各个来源和待核对候选。目录和搜索只展示每组首选文本，保留原 TXT、分段 JSON 和来源记录。先按文件哈希检查本地内容，再在同一课程内比较规范化文字。仅同名、同日或时长相近不足以合并。
+
+至少 30 词且规范化后完全一致的文本合并。其他情况要求至少 150 词、五词连续片段的交集占较大集合至少 62%、最后字幕时间之比至少 88%。这是保守的启发式规则，不保证识别不同语言或差异很大的自动字幕。相似度在 12% 以上但不满足合并条件的列入 review。自动合并优先 saved，其次段数多的版本。
+
+Zoom 的 recording_missing 表示平台明确报告录制不存在。no_captions 表示在等待窗口内未显示可读字幕。对按滚动加载的字幕，检查行号连续性并把无时间戳的续行附到上一个时间点。不同平台的时长和时间戳可能存在偏差。

@@ -55,6 +55,16 @@ export function archive(dir) {
   }
   function valid(id) {
     const x = data[id];
+    if (
+      x?.platform === "Zoom" &&
+      !x.parent &&
+      (!x.clips ||
+        x.clips > 30 ||
+        Array.from({ length: x.clips - 1 }, (_, i) =>
+          digest(id + "#" + (i + 2)),
+        ).some((key) => !valid(key)))
+    )
+      return false;
     return !!(
       x?.status === "saved" &&
       [x.file, x.raw].every(
@@ -79,6 +89,16 @@ export function archive(dir) {
       flush();
       return;
     }
+    const prior = data[id];
+    if (
+      info.virtual &&
+      prior?.virtual &&
+      prior.missingIndices < info.missingIndices &&
+      prior.file &&
+      fs.existsSync(path.join(dir, prior.file)) &&
+      fs.existsSync(path.join(dir, prior.raw))
+    )
+      return;
     const first = rows[0].time,
       last = rows.at(-1).time;
     const ordered = rows.every(
@@ -150,5 +170,9 @@ export function archive(dir) {
     flush();
   }
   if (Object.keys(data).length) flush();
-  return { valid, record, data };
+  function annotate(id, fields) {
+    Object.assign(data[id], fields);
+    flush();
+  }
+  return { valid, record, data, annotate };
 }

@@ -1,3 +1,4 @@
+import { buildCatalog } from "./catalog.js";
 import { zoomList, zoomViewer } from "./zoom.js";
 import { scanFolder } from "./panopto.js";
 import { chromium } from "playwright";
@@ -32,6 +33,16 @@ export function sources(html, c) {
           platform: "Embed",
           url: u.href,
           title: attrs.title || "Embedded player",
+        });
+      if (
+        u.origin === "https://polyu.ap.panopto.com" &&
+        u.pathname === "/Panopto/Pages/Embed.aspx" &&
+        u.searchParams.has("id")
+      )
+        items.push({
+          platform: "Panopto",
+          url: u.href,
+          title: attrs.title || "Panopto",
         });
       if (
         u.protocol === "https:" &&
@@ -74,6 +85,14 @@ async function pano(bc, item, info, store) {
     const frame = await ready;
     if (!frame) return store.record(info, [], "unresolved_embed");
     info.platform = "Panopto";
+    if (item.platform === "Panopto") {
+      await page.waitForLoadState("load", { timeout: 8000 }).catch(() => {});
+      if (
+        page.url().includes("/Auth/Login") ||
+        (await page.locator("#providerDropdown").isVisible())
+      )
+        return store.record(info, [], "authentication_required");
+    }
     const link = frame
       .locator('[title="Watch in Panopto"],[aria-label="Watch in Panopto"]')
       .first();
@@ -111,12 +130,13 @@ async function pano(bc, item, info, store) {
     await page.close().catch(() => {});
   }
 }
-export async function runRecordings(filter, mode = "all") {
+export async function runRecordings(filter, mode = "all", interactive = false) {
   const root = path.join(home, "data");
   const ctx = await connect(),
     api = client(ctx);
   const browser = await chromium.launch({
     channel: "chrome",
+    headless: !interactive,
     args: ["--mute-audio"],
   });
   try {
@@ -186,6 +206,28 @@ export async function runRecordings(filter, mode = "all") {
                 .catch(() => []);
         for (const i of children) if (i.page_url) pages.add(i.page_url);
       }
+      for (const routeName of [
+        "assignments",
+        "discussion_topics?only_announcements=true",
+      ]) {
+        for (const x of await api.list(route + routeName).catch(() => [])) {
+          for (const item of sources(x.description || x.message, c)) {
+            const id = digest(item.url);
+            if (!queue.has(id))
+              queue.set(id, {
+                item,
+                info: {
+                  id,
+                  course: c.code,
+                  platform: item.platform,
+                  title: x.name || x.title,
+                  source:
+                    origin + "/" + route + routeName.split("?")[0] + "/" + x.id,
+                },
+              });
+          }
+        }
+      }
       for (const slug of pages) {
         const p = await api
           .detail(route + "pages/" + encodeURIComponent(slug))
@@ -205,6 +247,32 @@ export async function runRecordings(filter, mode = "all") {
                   origin + "/" + route + "pages/" + encodeURIComponent(slug),
               },
             });
+        }
+      }
+      if (interactive) {
+        const first = Array.from(queue.values()).find(
+          (x) => x.item.platform === "Panopto" && !store.valid(x.info.id),
+        );
+        if (first) {
+          const page = await bc.newPage();
+          await page.goto(first.item.url, { waitUntil: "domcontentloaded" });
+          const provider = page.locator("#providerDropdown");
+          if (
+            await provider.waitFor({ timeout: 7000 }).then(
+              () => true,
+              () => false,
+            )
+          ) {
+            await provider.selectOption({ label: "Canvas" });
+            await page.getByText("Sign in", { exact: true }).click();
+            await page.waitForURL(
+              (u) =>
+                u.origin === "https://polyu.ap.panopto.com" &&
+                /\/(Embed|Viewer)\.aspx$/i.test(u.pathname),
+              { timeout: 900000 },
+            );
+          }
+          await page.close();
         }
       }
       console.log(c.code, "published links", queue.size);
@@ -266,6 +334,7 @@ export async function runRecordings(filter, mode = "all") {
   } finally {
     await browser.close();
     await ctx.dispose();
+    buildCatalog(root);
   }
 }
 if (import.meta.main)

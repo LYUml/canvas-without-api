@@ -14,6 +14,10 @@ import { schedule, snapshot, exportCalendar } from "./schedule.js";
 import { demo } from "./demo.js";
 async function run() {
   const cmd = process.argv[2];
+  if (cmd === "panopto-login") {
+    const { runRecordings } = await import("./recordings.js");
+    return runRecordings(process.argv[3], "panopto", true);
+  }
   if (cmd === "recordings") {
     const { runRecordings } = await import("./recordings.js");
     return runRecordings(process.argv[3], process.argv[4]);

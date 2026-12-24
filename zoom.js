@@ -1,7 +1,151 @@
 import { digest, parseRows } from "./captions.js";
 import { origin } from "./client.js";
 
+export function indexedRows(entries) {
+  const out = [];
+  for (const row of entries) {
+    if (row.time)
+      out.push({
+        time: row.time,
+        text: [row.speaker, row.text].filter(Boolean).join(": "),
+      });
+    else if (out.length) out.at(-1).text += " " + row.text;
+  }
+  return out;
+}
+async function virtualRows(node) {
+  let box = node.parentElement;
+  while (
+    box &&
+    box !== document.body &&
+    !(
+      box.clientHeight &&
+      box.scrollHeight > box.clientHeight + 3 &&
+      /auto|scroll/.test(getComputedStyle(box).overflowY)
+    )
+  )
+    box = box.parentElement;
+  if (!box || box === document.body) return null;
+  // Enlarge only this local transcript pane so the player renders overlapping batches.
+  box.style.setProperty("height", "20000px", "important");
+  box.style.setProperty("max-height", "none", "important");
+  box.style.setProperty("flex", "none", "important");
+  window.dispatchEvent(new Event("resize"));
+  const result = new Map();
+  const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+  const scan = () => {
+    for (const row of box.querySelectorAll(
+      ".transcript-list-item[data-index]",
+    )) {
+      if (row.dataset.active !== "true") continue;
+      const text = row.querySelector(".timeline .text")?.innerText?.trim();
+      if (!text) continue;
+      const header = row.querySelector(".user-info")?.innerText || "";
+      const time = header.match(/(?:\d+:)?\d{1,2}:\d{2}/)?.[0];
+      result.set(Number(row.dataset.index), {
+        time,
+        text,
+        speaker: time ? header.split(time)[0].trim() : "",
+      });
+    }
+  };
+  const observer = new MutationObserver(scan);
+  observer.observe(box, {
+    subtree: true,
+    childList: true,
+    characterData: true,
+    attributes: true,
+    attributeFilter: ["data-index", "data-active"],
+  });
+  let end = false;
+  await wait(1200);
+  for (let pass = 0; pass < 3; pass++) {
+    box.scrollTop = 0;
+    await wait(650);
+    for (let i = 0; i < 100; i++) {
+      scan();
+      const top = box.scrollTop;
+      if (top + box.clientHeight >= box.scrollHeight - 2) {
+        await wait(650);
+        scan();
+        if (box.scrollTop + box.clientHeight >= box.scrollHeight - 2) {
+          end = true;
+          break;
+        }
+      }
+      box.scrollTop += box.clientHeight * (pass === 0 ? 0.55 : 0.32);
+      await wait(pass === 0 ? 320 : 430);
+    }
+    if (end && result.size && result.size === Math.max(...result.keys()) + 1)
+      break;
+  }
+  observer.disconnect();
+  return {
+    rows: Array.from(result.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map((a) => a[1]),
+    end,
+    missing: Math.max(...result.keys()) + 1 - result.size,
+  };
+}
+export function zoomLines(batch) {
+  return batch.map(({ label, text }) => {
+    const m = label?.match(
+      /^([\s\S]*?),\s*(?:(\d+) hours? )?(\d+) minutes? (\d+) seconds?,\s*([\s\S]+)$/i,
+    );
+    if (!m) return text;
+    return (
+      [m[2] || "0", m[3], m[4]].map((n) => n.padStart(2, "0")).join(":") +
+      "\n" +
+      (m[1] ? m[1] + ": " : "") +
+      m[5]
+    );
+  });
+}
 export async function zoomViewer(q, info, store, passcode) {
+  await readClip(q, info, store, passcode);
+  if (
+    !store.data[info.id]?.file ||
+    store.data[info.id].status === "player_unavailable"
+  )
+    return;
+  const multi = q.locator(".vjs-multiple-clip-control").first();
+  const text = await multi.innerText({ timeout: 1000 }).catch(() => "");
+  const total = Number(text.match(/\d+/)?.[0] || 1);
+  store.annotate?.(info.id, { clips: total });
+  for (let clip = 2; clip <= Math.min(total, 30); clip++) {
+    const entry = {
+      ...info,
+      id: digest(info.id + "#" + clip),
+      parent: info.id,
+      clip,
+      title: info.title + " · " + clip,
+    };
+    try {
+      const button = multi.locator(".button-next button").first();
+      const old = await q
+        .locator(".transcript-list-item")
+        .first()
+        .getAttribute("aria-label", { timeout: 1500 })
+        .catch(() => null);
+      await button.evaluate((b) => b.click());
+      await q.waitForFunction(
+        (old) =>
+          document.querySelector(".transcript-list-item")?.ariaLabel !== old,
+        old,
+        { timeout: 16000 },
+      );
+      await q
+        .locator(".transcript-list-item")
+        .first()
+        .waitFor({ timeout: 25000 });
+      await readClip(q, entry, store);
+    } catch {
+      store.record(entry, [], "clip_unavailable");
+    }
+  }
+}
+async function readClip(q, info, store, passcode) {
   try {
     await q.waitForLoadState("domcontentloaded");
     const gate = q
@@ -29,21 +173,73 @@ export async function zoomViewer(q, info, store, passcode) {
       if (!passcode || !/^https:\/\/[\w.-]+\.zoom\.us\/rec\//.test(q.url()))
         return store.record(info, [], "passcode_required");
       await gate.fill(passcode);
-      await gate.press("Enter");
+      const confirm = q.locator("#passcode_btn");
+      if (await confirm.isVisible()) await confirm.click();
+      else await gate.press("Enter");
+      await gate.waitFor({ state: "hidden", timeout: 12000 }).catch(() => {});
+      if (await gate.isVisible()) {
+        const body = await q.locator("body").innerText();
+        return store.record(
+          info,
+          [],
+          /不存在|does not exist|not found/i.test(body)
+            ? "recording_missing"
+            : "passcode_required",
+        );
+      }
     }
     const button = q
       .getByText(/^(Audio Transcript|音频转录|音訊轉錄|音频文字记录)$/i)
       .first();
     if (await button.isVisible()) await button.click();
-    await panel.waitFor({ timeout: 10000 });
+    if (
+      !(await panel.waitFor({ timeout: 18000 }).then(
+        () => true,
+        () => false,
+      ))
+    ) {
+      const d = await q
+        .locator("video,audio")
+        .evaluateAll((ns) => Math.max(0, ...ns.map((x) => x.duration || 0)));
+      if (d) {
+        info.duration = String(Math.floor(d));
+        return store.record(info, [], "no_captions");
+      }
+      throw Error("unavailable");
+    }
+    await q.waitForTimeout(500);
     const parts = q.locator(
-      '.transcript-item:visible, [class*="transcript-item-container"]:visible, .transcript-list li:visible',
+      '.transcript-list-item:visible, .transcript-item:visible, [class*="transcript-item-container"]:visible, .transcript-list li:visible',
     );
+    const virtual = q
+      .locator(".transcript-list-item[data-index]:visible")
+      .first();
+    if (
+      (await virtual.count()) &&
+      !(await virtual.evaluate((n) => n.ariaLabel))
+    ) {
+      const capture = await virtual.evaluate(virtualRows);
+      if (capture?.rows.length) {
+        const duration = await q
+          .locator("video")
+          .first()
+          .evaluate((v) => v.duration || 0);
+        info.duration = String(Math.floor(duration));
+        info.virtual = true;
+        info.missingIndices = capture.missing;
+        info.partial = !capture.end || capture.missing > 0 || !duration;
+        return store.record(info, indexedRows(capture.rows), "no_captions");
+      }
+    }
     const rows = [];
     const seen = new Set();
     let complete = false;
     for (let i = 0; i < 500; i++) {
-      const batch = await parts.allInnerTexts();
+      const batch = zoomLines(
+        await parts.evaluateAll((ns) =>
+          ns.map((n) => ({ label: n.ariaLabel, text: n.innerText })),
+        ),
+      );
       for (const line of batch) {
         const time = line.match(/\b(?:\d+:)?\d{1,2}:\d{2}\b/);
         if (!time) continue;
@@ -51,6 +247,29 @@ export async function zoomViewer(q, info, store, passcode) {
         if (!text || seen.has(line)) continue;
         seen.add(line);
         rows.push(time[0] + "\n" + text);
+      }
+      if (batch.length > 40 && (await q.locator("video").count())) {
+        const last = rows.at(-1)?.split("\n")[0];
+        const duration = await q
+          .locator("video")
+          .first()
+          .evaluate((v) => v.duration);
+        if (
+          last &&
+          duration &&
+          duration - last.split(":").reduce((a, b) => 60 * a + Number(b), 0) <
+            180
+        ) {
+          complete = true;
+          break;
+        }
+      }
+      if (
+        batch.length > 100 &&
+        (await parts.last().evaluate((n) => !!n.ariaLabel))
+      ) {
+        complete = true;
+        break;
       }
       const moved = await panel.evaluate((n) => {
         while (n && n.scrollHeight <= n.clientHeight + 1) n = n.parentElement;
@@ -111,9 +330,14 @@ export async function zoomList(bc, tab, c, store, authenticated) {
       .last();
     await table.waitFor();
     await page.waitForTimeout(1800);
+    const running = new Set();
     let count = 0;
     for (let i = 0; i < 100; i++) {
       const rows = table.locator("tbody tr:visible");
+      await rows
+        .first()
+        .waitFor({ timeout: 4000 })
+        .catch(() => {});
       const titles = await rows.allInnerTexts();
       for (const [n, label] of titles.entries()) {
         const cols = label.split("\t").map((x) => x.trim());
@@ -123,19 +347,28 @@ export async function zoomList(bc, tab, c, store, authenticated) {
             id,
             course: c.code,
             platform: "Zoom",
-            title: cols[0],
+            title: cols[0].replace(
+              /(?:passcode|password|密码|密碼)\s*[:：]?\s*\S+/gi,
+              "[redacted]",
+            ),
             date: cols[2],
             source,
           };
         count++;
-        if (store.valid(id)) continue;
+        if (
+          store.valid(id) &&
+          !(process.env.CANVAS_RECHECK === "1" && !store.data[id].virtual)
+        )
+          continue;
         if (!authenticated) {
           store.record(info, [], "authentication_required");
           continue;
         }
         try {
+          if ((await rows.nth(n).innerText()) !== label)
+            throw Error("Recording order changed");
           await rows.nth(n).getByText(cols[0], { exact: true }).first().click();
-          const buttons = z.getByRole("button", { name: /^播放$|^Play$/i });
+          const buttons = z.getByRole("button", { name: /播放|Play/i });
           await buttons.first().waitFor();
           const opened = bc
             .waitForEvent("page", { timeout: 15000 })
@@ -143,11 +376,29 @@ export async function zoomList(bc, tab, c, store, authenticated) {
           await buttons.first().click();
           const q = await opened;
           if (!q) throw Error("No player");
-          try {
-            await zoomViewer(q, info, store);
-          } finally {
-            await q.close();
-          }
+          const task = (async () => {
+            try {
+              await zoomViewer(
+                q,
+                info,
+                store,
+                cols[0].match(
+                  /(?:passcode|password|密码|密碼)\s*[:：]?\s*([^\s)]+)/i,
+                )?.[1],
+              );
+              console.log(
+                c.code,
+                n,
+                store.data[id]?.status,
+                store.data[id]?.count,
+              );
+            } finally {
+              await q.close();
+            }
+          })().catch(() => store.record(info, [], "player_unavailable"));
+          running.add(task);
+          task.finally(() => running.delete(task));
+          if (running.size >= 3) await Promise.race(running);
         } catch {
           store.record(info, [], "player_unavailable");
         } finally {
@@ -156,6 +407,26 @@ export async function zoomList(bc, tab, c, store, authenticated) {
             .first();
           if (await back.isVisible()) await back.click();
           await table.waitFor();
+          await rows.first().waitFor({ timeout: 8000 });
+          await z
+            .locator(".ant-pagination:visible")
+            .first()
+            .waitFor({ timeout: 2000 })
+            .catch(() => {});
+          if (
+            i > 0 &&
+            (await z
+              .locator(".ant-pagination-item-active:visible")
+              .last()
+              .innerText()) !== String(i + 1)
+          ) {
+            await z
+              .locator(".ant-pagination-item:visible")
+              .getByText(String(i + 1), { exact: true })
+              .last()
+              .click();
+            await page.waitForTimeout(1200);
+          }
         }
       }
       const next = z
@@ -165,6 +436,7 @@ export async function zoomList(bc, tab, c, store, authenticated) {
       await next.click();
       await page.waitForTimeout(1400);
     }
+    await Promise.all(running);
     console.log(c.code, "Zoom cloud rows", count);
   } finally {
     await page.close();

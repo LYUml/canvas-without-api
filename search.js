@@ -1,3 +1,4 @@
+import { catalog } from "./catalog.js";
 import path from "node:path";
 import fs from "node:fs";
 import { home } from "./client.js";
@@ -18,6 +19,9 @@ export function search(root, term, course = "") {
       ) || "05_recording";
     const dir = path.join(root, name, rec, "Transcripts");
     const items = Object.values(read(path.join(dir, "manifest.json"), {}));
+    const unique = term
+      ? new Set(catalog(dir).groups.map((g) => g.primary.id))
+      : null;
     for (const x of items) {
       const event = {
         course: x.course,
@@ -42,7 +46,7 @@ export function search(root, term, course = "") {
       if (event.status === "modified_or_missing") continue;
       const rows = read(path.join(dir, x.raw));
       event.segments = rows.length;
-      if (!term) continue;
+      if (!term || !unique.has(x.id)) continue;
       rows.forEach((r, i) => {
         if (r.text.toLowerCase().includes(term.toLowerCase()))
           hits.push({

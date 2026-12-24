@@ -301,3 +301,60 @@ test("browser fixture exports visible Zoom captions, searches context and skips 
 });
 test("empty Canvas page has no recording links", () =>
   assert.deepEqual(sources(null, c), []));
+import { groupTranscripts } from "./catalog.js";
+import { zoomLines } from "./zoom.js";
+test("Zoom short clips and hour-long lectures retain timestamps and speaker labels", () => {
+  assert.deepEqual(
+    zoomLines([
+      { label: "A, 2 minutes 5 seconds, first" },
+      { label: "B, 1 hours 3 minutes 12 seconds, second" },
+    ]),
+    ["00:02:05\nA: first", "01:03:12\nB: second"],
+  );
+});
+test("dedup keeps distinct same-title lectures, consolidates platform copies and retains provenance", () => {
+  const words = Array.from({ length: 300 }, (_, i) => "item" + i);
+  const source = (id, platform, seq, status = "saved") => ({
+    id,
+    platform,
+    status,
+    title: "Lecture",
+    rows: [
+      { time: "0:01", text: seq.slice(0, 150).join(" ") },
+      { time: "54:00", text: seq.slice(150).join(" ") },
+    ],
+  });
+  const a = source("a", "Zoom", words);
+  const b = source(
+    "b",
+    "Panopto",
+    words.map((w, i) => (i % 22 === 0 ? "changed" : w)),
+    "partial",
+  );
+  const c = source("c", "Zoom", words.toReversed());
+  const result = groupTranscripts([b, c, a]);
+  assert.equal(result.groups.length, 2);
+  assert.deepEqual(
+    result.groups.find((g) => g.primary.id === "a").sources.map((x) => x.id),
+    ["a", "b"],
+  );
+});
+import { indexedRows } from "./zoom.js";
+test("virtual transcript continuation stays with its timestamp and speaker", () => {
+  assert.deepEqual(
+    indexedRows([
+      { time: "00:05", speaker: "A", text: "Hello" },
+      { text: "there" },
+      { time: "00:09", speaker: "B", text: "Hi" },
+    ]),
+    [
+      { time: "00:05", text: "A: Hello there" },
+      { time: "00:09", text: "B: Hi" },
+    ],
+  );
+});
+test("published Panopto iframe discovered without visiting a quiz", () => {
+  const html =
+    '<iframe src="https://polyu.ap.panopto.com/Panopto/Pages/Embed.aspx?id=test&amp;autoplay=false"></iframe>';
+  assert.equal(sources(html, c)[0].platform, "Panopto");
+});
