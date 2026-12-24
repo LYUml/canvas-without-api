@@ -5,6 +5,7 @@ export function subject(c) {
   if (!/^\d+$/.test(c.id)) return null;
   const code = String(c.code ?? "").trim();
   const source = /^\d*$/.test(code) ? String(c.name ?? "").trim() : code;
+  if (/^BE3_LAB(?:_\d{5}(?:_[A-Z0-9]+)?)?$/i.test(source)) return "BE3_LAB";
   const match = /^([A-Z]{2,6})[ -]?(\d{4}[A-Z]?)(?=$|[_\s(-])/i.exec(source);
   if (!match || /^(ITS|HLS)$/i.test(match[1])) return null;
   return (match[1] + match[2]).toUpperCase();

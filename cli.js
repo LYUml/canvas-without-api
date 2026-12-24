@@ -1,3 +1,4 @@
+import { agenda, lastCheck } from "./agenda.js";
 import { subject, select, cached, inScope } from "./scope.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -19,6 +20,21 @@ async function run() {
   const selector = process.argv[3];
   if (process.argv.length > (cmd === "recordings" ? 5 : 4))
     throw Error("Too many arguments");
+  if (!cmd || ["help", "--help", "-h"].includes(cmd)) {
+    console.log(`node cli.js list                         离线预览课程
+node cli.js agenda [课程]                七日日程与近期通知（离线 JSON）
+node cli.js full [课程]                  资料、日程、录播字幕
+node cli.js sync [课程]                  资料和日程
+node cli.js courses|schedule [课程]      仅资料或日程
+node cli.js recordings [课程] [zoom|panopto|links|folder]
+node cli.js ics [课程]                   导出本地日历
+node cli.js login|logout|demo
+node cli.js zoom-login|panopto-login [课程]
+课程可填完整课号、班别代码或 Canvas ID，例如 BE3_LAB。省略时处理全部入选课程。`);
+    return;
+  }
+  if (cmd === "list" && selector !== undefined)
+    throw Error("list takes no course argument");
   if (cmd === "list") {
     const rows = read(path.join(root, "courses.json"), []);
     if (!rows.length) throw Error("No course cache yet");
@@ -49,7 +65,16 @@ async function run() {
   if (cmd === "login") return login(process.argv[3]);
   if (cmd === "logout") return fs.rmSync(session, { force: true });
   const file = path.join(root, "schedule.json");
-  if (cmd === "ics") {
+  if (cmd === "agenda" || cmd === "ics") {
+    const data = read(file);
+    if (!data)
+      throw Error("No saved schedule. Run node cli.js schedule first.");
+    if (cmd === "agenda") {
+      console.log(
+        JSON.stringify(agenda(data, cached(root, selector)), null, 2),
+      );
+      return;
+    }
     const scope = cached(root, selector);
     const target = path.join(
       root,
@@ -58,7 +83,7 @@ async function run() {
     const allowed = inScope(scope);
     fs.writeFileSync(
       target,
-      exportCalendar(read(file).events.filter((e) => allowed(e.courseId))),
+      exportCalendar(data.events.filter((e) => allowed(e.courseId))),
     );
     console.log(target);
     return;
@@ -130,6 +155,10 @@ export async function refresh(api, root, cmd, selector, ctx) {
     const data = snapshot(events, previous);
     save(file, {
       ...data,
+      checkedAt: Object.fromEntries([
+        ...retained.map((c) => [c.id, lastCheck(old, c.id)]),
+        ...courses.map((c) => [c.id, data.at]),
+      ]),
       refreshedCourseIds: courses.map((c) => c.id),
       warnings: [...otherWarnings(old.warnings), ...warnings],
     });
